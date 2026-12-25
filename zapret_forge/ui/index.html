@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="forge-token" content="__CSRF_TOKEN__">
+  <title>zapret-forge — 多引擎抗 DPI 工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script nonce="__CSP_NONCE__" src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">ZF</div>
+        <div class="brand-copy">
+          <h1>
+            <span>zapret-forge</span>
+            <span id="app-version" class="badge badge-accent">v1.0.0</span>
+          </h1>
+          <p class="subtitle">winws2 内核级 circular 自愈 · Flowseal 2.0 全协议策略 · 报文时序可视化 · 智能边界寻优</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="pill-nic" class="pill"><span class="dot" aria-hidden="true"></span><span>物理网卡: 检测中…</span></span>
+        <span id="pill-admin" class="pill">权限: 检测中…</span>
+        <button type="button" id="btn-refresh" class="btn btn-secondary">刷新状态</button>
+        <button type="button" id="btn-theme" class="btn btn-ghost" aria-label="切换配色主题">主题: 跟随系统</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="toast-bar" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <main class="shell">
+    <nav class="tabs-bar" aria-label="工作台视图切换">
+      <div id="main-tablist" class="tablist" role="tablist" aria-label="zapret-forge 功能模块">
+        <button type="button" role="tab" id="tab-overview" aria-selected="true" tabindex="0" data-panel="panel-overview">总览与遥测</button>
+        <button type="button" role="tab" id="tab-visualizer" aria-selected="false" tabindex="-1" data-panel="panel-visualizer">报文时序可视化</button>
+        <button type="button" role="tab" id="tab-boundary" aria-selected="false" tabindex="-1" data-panel="panel-boundary">6 维边界测绘</button>
+        <button type="button" role="tab" id="tab-bench" aria-selected="false" tabindex="-1" data-panel="panel-bench">智能策略寻优</button>
+        <button type="button" role="tab" id="tab-sets" aria-selected="false" tabindex="-1" data-panel="panel-sets">分组与节点导入</button>
+        <button type="button" role="tab" id="tab-ops" aria-selected="false" tabindex="-1" data-panel="panel-ops">CF 优选与回滚</button>
+      </div>
+    </nav>
+
+    <!-- Panel 1: Overview -->
+    <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+      <div class="panel-body">
+        <div class="kpi-grid" id="overview-kpis"></div>
+
+        <div class="split-2">
+          <article class="card">
+            <div class="card-head">
+              <h2>多引擎就绪与实时进程</h2>
+              <span class="badge" id="circular-badge">circular</span>
+            </div>
+            <div id="engines-list" class="stack-list"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2>内核级单主机轮换事件 (FORGE_ROTATE)</h2>
+                <p class="muted">无需重启 winws2 · 毫秒级自动切换</p>
+              </div>
+            </div>
+            <div id="kernel-rotations" class="log-box"></div>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>编译后的 winws2 实时命令行预览</h2>
+              <p class="muted">根据当前分组、排除模板与 circular 轮换链自动生成</p>
+            </div>
+            <button type="button" id="btn-copy-cmd" class="btn btn-secondary">复制命令</button>
+          </div>
+          <pre id="compiled-preview" class="code-box">加载中…</pre>
+        </article>
+      </div>
+    </section>
+
+    <!-- Panel 2: Packet Flow Visualizer (Fixed-Anchor Sidebar + Fluid 3-Lane SVG + Packet Inspector) -->
+    <section id="panel-visualizer" role="tabpanel" aria-labelledby="tab-visualizer" hidden="until-found">
+      <div class="panel-body">
+        <div class="workbench-split">
+          <aside class="card sidebar-card">
+            <div class="card-head">
+              <h2>融合策略库 <span id="strategy-count" class="badge">0</span></h2>
+            </div>
+            <div class="filter-bar" id="strategy-filters" role="group" aria-label="按协议筛选策略">
+              <button type="button" class="chip active" data-filter="all">全部</button>
+              <button type="button" class="chip" data-filter="tls">TLS</button>
+              <button type="button" class="chip" data-filter="nontls">非 TLS / HTTP</button>
+              <button type="button" class="chip" data-filter="udp">UDP / QUIC</button>
+            </div>
+            <div id="strategy-list" class="strategy-nav" role="listbox" aria-label="策略列表"></div>
+          </aside>
+
+          <div class="detail-pane">
+            <article class="card">
+              <div class="viz-header">
+                <div class="viz-title-block">
+                  <div class="pill-row" id="viz-meta"></div>
+                  <h2 id="viz-title">选择一条策略查看报文时序图</h2>
+                  <p id="viz-summary" class="summary-text"></p>
+                </div>
+                <div class="btn-row">
+                  <button type="button" id="btn-apply-strategy" class="btn btn-primary">设为默认策略</button>
+                  <button type="button" id="btn-add-circular" class="btn btn-secondary">加入 circular 链</button>
+                </div>
+              </div>
+
+              <div class="viz-legend" aria-label="图例">
+                <span class="legend-item"><i class="swatch sw-syn"></i>SYN 握手</span>
+                <span class="legend-item"><i class="swatch sw-fake"></i>诱饵假包（抵达前失效）</span>
+                <span class="legend-item"><i class="swatch sw-real"></i>真实分片（无损到达）</span>
+                <span class="legend-item"><i class="swatch sw-oob"></i>URG 带外字节</span>
+                <span class="legend-item"><i class="swatch sw-meta"></i>Lua 内核动作</span>
+              </div>
+
+              <div id="viz-canvas-wrap" class="viz-wrap" aria-label="报文发送时序图"></div>
+
+              <div id="packet-inspector" class="inspector-grid" aria-live="polite"></div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h2>跨引擎等价编译参数</h2>
+                <span class="muted">切换策略时自动同步</span>
+              </div>
+              <div class="split-2 tight">
+                <div>
+                  <div class="field-label">zapret v72.13 (winws.exe 回退参数)</div>
+                  <pre id="viz-winws1" class="code-box compact"></pre>
+                </div>
+                <div>
+                  <div class="field-label">ByeDPI (ciadpi.exe L7 正交逃生参数)</div>
+                  <pre id="viz-byedpi" class="code-box compact"></pre>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 3: Network Boundary Prober -->
+    <section id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" hidden="until-found">
+      <div class="panel-body">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>6 维网络边界与中间盒跳数测绘</h2>
+              <p class="muted">全程绑定物理网卡直出（跳过 Clash TUN），约 5 秒识别 L4 丢包 vs L7 DPI、ICMP 可用性及安全 Fake TTL。</p>
+            </div>
+            <button type="button" id="btn-run-boundary" class="btn btn-primary">立即测绘当前网络</button>
+          </div>
+          <div id="boundary-verdicts" class="kpi-grid"></div>
+          <div id="boundary-recs" class="rec-list"></div>
+          <div tabindex="0" role="region" aria-labelledby="boundary-table-cap" class="table-wrapper">
+            <table id="boundary-table">
+              <caption id="boundary-table-cap">各协议物理网卡直出探测结果</caption>
+              <thead>
+                <tr>
+                  <th scope="col">探测项</th>
+                  <th scope="col">目标</th>
+                  <th scope="col">结果</th>
+                  <th scope="col">耗时 / 细节</th>
+                </tr>
+              </thead>
+              <tbody id="boundary-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Panel 4: Smart Blockcheck -->
+    <section id="panel-bench" role="tabpanel" aria-labelledby="tab-bench" hidden="until-found">
+      <div class="panel-body">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>隔离式智能策略寻优 (Smart Blockcheck)</h2>
+              <p class="muted">管理员权限使用 winws2 --wf-raw-filter 隔离单目标压测（不中断上网）；普通权限自动使用绑定物理网卡的隔离 ByeDPI 压测。</p>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-run-bench" class="btn btn-primary">运行策略矩阵压测</button>
+              <button type="button" id="btn-forge-chain" class="btn btn-secondary" disabled>一键锻造最优 Circular 链</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>压测模式</span>
+              <select id="bench-mode">
+                <option value="auto">自动选择（管理员→winws2隔离 / 普通→ByeDPI隔离）</option>
+                <option value="byedpi">ByeDPI L7 隔离压测（免管理员）</option>
+                <option value="winws2">winws2 --wf-raw-filter 隔离压测（需管理员）</option>
+                <option value="direct">当前生效引擎直出基线探针</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>每目标测试次数</span>
+              <input id="bench-trials" type="number" min="1" max="5" value="2">
+            </label>
+            <label class="field field-wide">
+              <span>测试目标列表（每行 1 个：<code>host:port:mode:sni</code>，mode 支持 tls / http / tcp）</span>
+              <textarea id="bench-targets" rows="3" placeholder="1.1.1.1:443:tls:cloudflare.com&#10;104.17.21.238:8880:http:www.cloudflare.com"></textarea>
+            </label>
+          </div>
+
+          <div id="bench-status" class="muted"></div>
+          <div tabindex="0" role="region" aria-labelledby="bench-table-cap" class="table-wrapper">
+            <table id="bench-table">
+              <caption id="bench-table-cap">策略覆盖率 (COVERAGE) 与延迟排行榜</caption>
+              <thead>
+                <tr>
+                  <th scope="col">策略</th>
+                  <th scope="col">来源</th>
+                  <th scope="col">覆盖率</th>
+                  <th scope="col">P50 延迟</th>
+                  <th scope="col">综合评分</th>
+                </tr>
+              </thead>
+              <tbody id="bench-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Panel 5: Target Sets & Node Extractor -->
+    <section id="panel-sets" role="tabpanel" aria-labelledby="tab-sets" hidden="until-found">
+      <div class="panel-body">
+        <div class="split-2">
+          <article class="card">
+            <div class="card-head">
+              <h2>目标分组 (Target Sets) 与进程过滤</h2>
+              <button type="button" id="btn-save-sets" class="btn btn-primary">保存分组配置</button>
+            </div>
+            <div class="toggle-row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="chk-applist">
+                <span>启用 <code>winws2 --applist</code> 进程级白名单（仅接管代理内核，不碰游戏反作弊）</span>
+              </label>
+            </div>
+            <div id="sets-editor" class="stack-list"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h2>全协议节点导入与分类 (AliDNS DoH)</h2>
+              <button type="button" id="btn-import-nodes" class="btn btn-primary">解析并写入分组</button>
+            </div>
+            <p class="muted">粘贴 Clash/Mihomo YAML、分享链接（VLESS / VMess / Trojan / SS / SS-2022 / AnyTLS / Mieru / Hy2 / TUIC）或 Base64 订阅，自动分流至 TLS / 非 TLS TCP / UDP 三个 IPSet。</p>
+            <textarea id="nodes-input" rows="10" class="mono-area" placeholder="proxies:&#10;  - { name: HK-AnyTLS, type: anytls, server: 198.51.100.1, port: 443, sni: example.com }&#10;  - { name: Node-Mieru, type: mieru, server: 198.51.100.2, port: 41004, transport: TCP }"></textarea>
+            <pre id="nodes-output" class="code-box compact">等待解析…</pre>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 6: CF Pool & Snapshots -->
+    <section id="panel-ops" role="tabpanel" aria-labelledby="tab-ops" hidden="until-found">
+      <div class="panel-body">
+        <div class="split-2">
+          <article class="card">
+            <div class="card-head">
+              <h2>Cloudflare 多子网 (/16 &amp; /24) WS 优选池</h2>
+              <button type="button" id="btn-refresh-cf" class="btn btn-primary">刷新 CF 优选池</button>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>WS 校验域名（可选，留空仅测 trace）</span>
+                <input id="cf-ws-host" type="text" placeholder="cdn.example.com">
+              </label>
+              <label class="field">
+                <span>WS 路径</span>
+                <input id="cf-ws-path" type="text" value="/">
+              </label>
+              <label class="field">
+                <span>端口</span>
+                <input id="cf-port" type="number" value="8880">
+              </label>
+            </div>
+            <div tabindex="0" role="region" aria-labelledby="cf-table-cap" class="table-wrapper">
+              <table id="cf-table">
+                <caption id="cf-table-cap">优选 Cloudflare IP 列表</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">IP</th>
+                    <th scope="col">POP</th>
+                    <th scope="col">延迟</th>
+                    <th scope="col">WS 校验</th>
+                  </tr>
+                </thead>
+                <tbody id="cf-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h2>配置快照与一键原子回滚</h2>
+              <button type="button" id="btn-create-snap" class="btn btn-secondary">创建手动快照</button>
+            </div>
+            <p class="muted">每次策略切换、节点导入或分组修改前都会自动保留历史快照，支持任意版本秒级回滚。</p>
+            <div id="snapshots-list" class="stack-list"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

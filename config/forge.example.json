@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "engine": "auto",
+  "wf_priority": 1500,
+  "circular_enabled": true,
+  "circular": {
+    "fails": 2,
+    "time": 60,
+    "retrans": 2,
+    "inseq": 4096,
+    "maxseq": 32768,
+    "reset": true,
+    "strategies": [
+      "campus_syndata_badseq",
+      "flowseal_fakedsplit_ts",
+      "zapret2_tls_clone_seq",
+      "campus_badsum_disorder"
+    ]
+  },
+  "active_strategy": "campus_syndata_badseq",
+  "fallback_strategies": [
+    "campus_syndata_badseq",
+    "flowseal_fakedsplit_ts",
+    "zapret2_tls_clone_seq",
+    "campus_badsum_disorder",
+    "flowseal_hostfake_alt",
+    "campus_ttl_multisplit",
+    "zapret2_oob_urgent"
+  ],
+  "paths": {
+    "winws2_exe": "bin/zapret2/winws2.exe",
+    "winws2_lua_dir": "bin/zapret2/lua",
+    "winws_exe": "bin/zapret/winws.exe",
+    "ciadpi_exe": "bin/byedpi/ciadpi.exe",
+    "spoofdpi_exe": "bin/spoofdpi/spoofdpi.exe",
+    "forge_lua_dir": "lua",
+    "exclude_ipset": "config/lists/exclude-private.txt",
+    "state_dir": "state",
+    "log_dir": "logs"
+  },
+  "process_filter": {
+    "enabled": false,
+    "applist_file": "config/lists/applist.txt",
+    "processes": [
+      "verge-mihomo.exe",
+      "mihomo.exe",
+      "sing-box.exe",
+      "xray.exe"
+    ]
+  },
+  "sets": [
+    {
+      "id": "primary-tls",
+      "name": "Primary TLS / AnyTLS / Reality Nodes",
+      "enabled": true,
+      "protocol": "tls",
+      "transport": "tcp",
+      "ports": "443,8443,2053,2083,2087,2096",
+      "ipset_file": "config/lists/targets-tls.txt",
+      "hostlist_file": "",
+      "strategy_mode": "circular",
+      "strategy_id": "campus_syndata_badseq",
+      "circular_strategies": [
+        "campus_syndata_badseq",
+        "flowseal_fakedsplit_ts",
+        "zapret2_tls_clone_seq",
+        "campus_badsum_disorder"
+      ],
+      "use_applist": false,
+      "out_range": "-d10"
+    },
+    {
+      "id": "non-tls-tcp",
+      "name": "Non-TLS TCP (SS / SS-2022 / VMess / Mieru / Plain WS)",
+      "enabled": true,
+      "protocol": "mixed",
+      "transport": "tcp",
+      "ports": "80,8080,8880,2052,2082,2086,2095",
+      "ipset_file": "config/lists/targets-nontls.txt",
+      "hostlist_file": "",
+      "strategy_mode": "single",
+      "strategy_id": "allproto_syndata_multisplit",
+      "circular_strategies": [
+        "allproto_syndata_multisplit",
+        "allproto_fakedsplit_ts"
+      ],
+      "use_applist": false,
+      "out_range": "-d8"
+    },
+    {
+      "id": "udp-quic",
+      "name": "UDP / QUIC / Hysteria2 / TUIC (L7 UDP-DPI Networks Only)",
+      "enabled": false,
+      "protocol": "quic",
+      "transport": "udp",
+      "ports": "443",
+      "ipset_file": "config/lists/targets-udp.txt",
+      "hostlist_file": "",
+      "strategy_mode": "single",
+      "strategy_id": "flowseal_quic_v2_decoy",
+      "circular_strategies": [],
+      "use_applist": false,
+      "out_range": "-n4"
+    }
+  ],
+  "canaries": [
+    {
+      "id": "primary-node",
+      "name": "Primary Proxy Node (Replace with your real IP)",
+      "host": "203.0.113.10",
+      "port": 443,
+      "probe_mode": "tls",
+      "sni": "example.com",
+      "expected_cert_sha256": "",
+      "http_host": "",
+      "http_path": "/",
+      "required": true
+    }
+  ],
+  "byedpi": {
+    "enabled": true,
+    "listen_host": "127.0.0.1",
+    "listen_port": 1088,
+    "tls_only": false,
+    "extra_args": [
+      "-o1",
+      "-s1",
+      "-f-1",
+      "-r1+s",
+      "-An"
+    ],
+    "probe_target_id": "primary-node"
+  },
+  "spoofdpi": {
+    "enabled": false,
+    "listen_host": "127.0.0.1",
+    "listen_port": 1089,
+    "chunk_size": 1,
+    "extra_args": [
+      "--enable-doh=false"
+    ]
+  },
+  "cf_pool": {
+    "pool_file": "state/cf-pool.json",
+    "ranges_file": "config/cf-official-ranges.txt",
+    "ws_port": 8880,
+    "ws_host": "",
+    "ws_path": "/",
+    "canary_count": 3
+  },
+  "watchdog": {
+    "check_interval_sec": 25,
+    "fail_threshold": 2,
+    "rotate_cooldown_sec": 30,
+    "network_reprobe_on_change": true,
+    "auto_fallback_to_winws": true
+  },
+  "web_ui": {
+    "host": "127.0.0.1",
+    "port": 17890,
+    "open_browser": false
+  }
+}

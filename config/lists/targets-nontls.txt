@@ -1,0 +1,2 @@
+# Populate via `python forge.py import-nodes <clash.yaml> --apply` or Web Console -> Sets & Nodes
+# One IPv4 or CIDR per line (Non-TLS TCP: SS / SS-2022 / VMess / Mieru-TCP / Plain HTTP-WS)

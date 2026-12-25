@@ -1,0 +1,2 @@
+# Populate via `python forge.py import-nodes <clash.yaml> --apply` or Web Console -> Sets & Nodes
+# One IPv4 or CIDR per line (UDP / QUIC / Hysteria2 / TUIC targets — enable set only on L7 UDP-DPI networks)

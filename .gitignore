@@ -1,0 +1,15 @@
+# Runtime state, logs, and user-specific configs (never commit personal IPs or secrets!)
+config/forge.json
+config/lists/applist.txt
+logs/
+state/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Third-party binaries (see bin/README.md)
+bin/**/*.exe
+bin/**/*.dll
+bin/**/*.sys
+bin/**/*.bin
+bin/zapret2/lua/
