@@ -10,7 +10,7 @@ mod win_tray {
     use std::collections::HashMap;
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -90,9 +90,12 @@ mod win_tray {
     fn is_autostart_enabled() -> bool {
         Command::new("reg")
             .args(["query", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_NAME])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map(|o| o.status.success())
+            .status()
+            .map(|s| s.success())
             .unwrap_or(false)
     }
 
@@ -102,12 +105,18 @@ mod win_tray {
                 let val = format!("\"{}\" --silent", exe.to_string_lossy());
                 let _ = Command::new("reg")
                     .args(["add", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_NAME, "/t", "REG_SZ", "/d", &val, "/f"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
                     .creation_flags(CREATE_NO_WINDOW)
                     .status();
             }
         } else {
             let _ = Command::new("reg")
                 .args(["delete", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_NAME, "/f"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
         }

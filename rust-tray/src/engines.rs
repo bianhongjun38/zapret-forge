@@ -136,6 +136,7 @@ pub fn stop_image(image_name: &str) {
     {
         let mut cmd = Command::new("taskkill");
         cmd.args(["/F", "/IM", image_name])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW);
@@ -155,21 +156,33 @@ pub fn query_running_engines() -> Value {
         ("spoofdpi.exe", Vec::new()),
     ]);
     #[cfg(windows)]
-    {
-        let mut cmd = Command::new("tasklist");
-        cmd.args(["/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW);
-        if let Ok(out) = cmd.output() {
-            let txt = String::from_utf8_lossy(&out.stdout);
-            for line in txt.lines() {
-                let cols: Vec<&str> = line.split("\",\"").map(|c| c.trim_matches('"')).collect();
-                if cols.len() >= 5 {
-                    let img = cols[0].to_ascii_lowercase();
+    unsafe {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap != INVALID_HANDLE_VALUE && !snap.is_null() {
+            let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+            pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snap, &mut pe) != 0 {
+                loop {
+                    let end = pe
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(pe.szExeFile.len());
+                    let img = String::from_utf16_lossy(&pe.szExeFile[..end]).to_ascii_lowercase();
                     if let Some(list) = found.get_mut(img.as_str()) {
-                        let pid: u32 = cols[1].parse().unwrap_or(0);
-                        list.push(json!({"pid": pid, "mem": cols[4]}));
+                        list.push(json!({"pid": pe.th32ProcessID, "mem": ""}));
+                    }
+                    if Process32NextW(snap, &mut pe) == 0 {
+                        break;
                     }
                 }
             }
+            CloseHandle(snap);
         }
     }
     json!(found)
