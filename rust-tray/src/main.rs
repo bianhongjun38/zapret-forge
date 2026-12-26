@@ -1,6 +1,6 @@
-//! zapret-forge-tray: Ultra-lightweight silent Windows system-tray anti-DPI workbench.
+//! zapret-forge: Native Windows 11 Desktop Anti-DPI Workbench (WebView2 + tao + wry + tray-icon).
 //! Compiles with `#![windows_subsystem = "windows"]` in release builds so zero black console
-//! window ever appears, while supporting CLI verification flags (`--doctor`, `--export-sanitized`).
+//! window ever appears, while supporting CLI diagnostics (`--doctor`, `--export-sanitized`).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -18,9 +18,9 @@ mod strategies;
 mod tray;
 mod watchdog;
 
+use benchmark::legacy_winws_fresh_engine;
 use clap::Parser;
 use config::{atomic_write_json, load_config, resolve_path, validate_config, ForgeConfig};
-use benchmark::legacy_winws_fresh_engine;
 use engines::{detect_available_engines, is_local_port_listening, is_windows_admin, query_running_engines};
 use probes::detect_physical_source_ip;
 use rust_embed::RustEmbed;
@@ -38,21 +38,21 @@ const EMBEDDED_CF_RANGES: &str = include_str!("../../config/cf-official-ranges.t
 const EMBEDDED_EXCLUDE_PRIVATE: &str = include_str!("../../config/lists/exclude-private.txt");
 
 #[derive(Parser, Debug)]
-#[command(name = "zapret-forge-tray", version, about = "Silent Windows Tray Anti-DPI Workbench")]
+#[command(name = "zapret-forge", version, about = "Native Windows 11 Desktop Anti-DPI Workbench")]
 struct Cli {
     /// Path to forge.json (defaults to <exe_dir>/config/forge.json)
     #[arg(long)]
     config: Option<PathBuf>,
 
-    /// Web Console port override (loopback 127.0.0.1 only)
+    /// Local API port override (loopback 127.0.0.1 only)
     #[arg(long)]
     port: Option<u16>,
 
-    /// Open Web Console in default browser on startup
+    /// Also open fallback browser console on startup
     #[arg(long)]
     open: bool,
 
-    /// Start silently in system tray without opening Web Console (used by Windows autostart)
+    /// Start silently hidden in system tray without showing main window (used by Windows autostart)
     #[arg(long)]
     silent: bool,
 
@@ -60,7 +60,7 @@ struct Cli {
     #[arg(long)]
     autostart_daemon: bool,
 
-    /// Run headless (HTTP console + daemon without system tray loop)
+    /// Run headless (HTTP API + daemon without native desktop window or system tray)
     #[arg(long)]
     headless: bool,
 
@@ -104,7 +104,6 @@ fn write_if_missing(path: &Path, bytes: &[u8]) {
     let _ = fs::write(path, bytes);
 }
 
-/// Materialize bundled Lua plugins and static CIDR/exclude templates on first run (never overwrites user edits).
 fn materialize_bundled_assets(root: &Path, config_path: &Path) {
     let lua_dir = root.join("lua");
     for file in LuaAssets::iter() {
@@ -112,7 +111,10 @@ fn materialize_bundled_assets(root: &Path, config_path: &Path) {
             write_if_missing(&lua_dir.join(file.as_ref()), content.data.as_ref());
         }
     }
-    write_if_missing(&root.join("config").join("cf-official-ranges.txt"), EMBEDDED_CF_RANGES.as_bytes());
+    write_if_missing(
+        &root.join("config").join("cf-official-ranges.txt"),
+        EMBEDDED_CF_RANGES.as_bytes(),
+    );
     write_if_missing(
         &root.join("config").join("lists").join("exclude-private.txt"),
         EMBEDDED_EXCLUDE_PRIVATE.as_bytes(),
@@ -137,10 +139,17 @@ fn main() {
         let errs = validate_config(&cfg, Some(&root));
         let avail = detect_available_engines(&cfg, &root);
         let phys = detect_physical_source_ip().unwrap_or_else(|| "NOT DETECTED".into());
-        println!("zapret-forge-tray v{} Doctor", env!("CARGO_PKG_VERSION"));
-        println!("  Config       : {} ({})", config_path.display(), if errs.is_empty() { "OK".into() } else { errs.join("; ") });
+        println!("zapret-forge v{} Doctor", env!("CARGO_PKG_VERSION"));
+        println!(
+            "  Config       : {} ({})",
+            config_path.display(),
+            if errs.is_empty() { "OK".into() } else { errs.join("; ") }
+        );
         println!("  Physical NIC : {phys}");
-        println!("  winws2       : available={} circular_ready={}", avail["winws2"]["available"], avail["winws2"]["circular_ready"]);
+        println!(
+            "  winws2       : available={} circular_ready={}",
+            avail["winws2"]["available"], avail["winws2"]["circular_ready"]
+        );
         println!("  winws (v1)   : available={}", avail["winws"]["available"]);
         println!("  ByeDPI       : available={}", avail["byedpi"]["available"]);
         std::process::exit(if errs.is_empty() { 0 } else { 1 });
@@ -155,7 +164,10 @@ fn main() {
         let daemon = Arc::new(DaemonController::new(config_path.clone()));
         let st = AppState::new(config_path, cfg.web_ui.port, daemon, rt.handle().clone());
         let san = st.build_overview(true);
-        println!("{}", serde_json::to_string_pretty(&san).unwrap_or_else(|_| "{}".into()));
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&san).unwrap_or_else(|_| "{}".into())
+        );
         return;
     }
 
@@ -167,15 +179,13 @@ fn main() {
         "127.0.0.1".to_string()
     };
     let port = cli.port.unwrap_or(cfg.web_ui.port);
-    let ui_url = format!("http://{host}:{port}");
 
     #[cfg(windows)]
     let _instance_guard = if !cli.headless {
         match tray::acquire_single_instance() {
             Some(g) => Some(g),
             None => {
-                // Already running in system tray -> just open the live Web Console and exit cleanly!
-                tray::open_url(&ui_url);
+                let _ = tray::focus_existing_window();
                 return;
             }
         }
@@ -186,7 +196,7 @@ fn main() {
     let daemon = Arc::new(DaemonController::new(config_path.clone()));
     let listener = rt
         .block_on(bind_loopback_listener(&host, port))
-        .expect("Failed to bind localhost Web Console");
+        .expect("Failed to bind localhost API server");
     let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     let actual_url = format!("http://{host}:{bound_port}");
     let app_state = Arc::new(AppState::new(
@@ -207,16 +217,15 @@ fn main() {
     });
 
     // Coexistence guard: detect external winws-dpi-shield / winws2 across Session-0 boundaries
-    // via 3 independent signals: Toolhelp32 process scan, fresh legacy telemetry (<=300s), and active ByeDPI loopback port.
     let running = query_running_engines();
     let external_kernel_active = running["winws2.exe"].as_array().is_some_and(|a| !a.is_empty())
         || running["winws.exe"].as_array().is_some_and(|a| !a.is_empty());
     let external_byedpi_active = running["ciadpi.exe"].as_array().is_some_and(|a| !a.is_empty())
-        || (cfg.byedpi.enabled && is_local_port_listening(&cfg.byedpi.listen_host, cfg.byedpi.listen_port));
+        || (cfg.byedpi.enabled
+            && is_local_port_listening(&cfg.byedpi.listen_host, cfg.byedpi.listen_port));
     let legacy_fresh = legacy_winws_fresh_engine(&cfg, 300).is_some();
     let external_active = external_kernel_active || legacy_fresh || external_byedpi_active;
 
-    // Auto-start daemon only when explicitly requested OR when no external engine is already guarding the host
     let has_real_canary = cfg
         .canaries
         .iter()
@@ -231,26 +240,33 @@ fn main() {
     } else if external_active {
         daemon.set_standby_state(
             "COEXIST",
-            "Coexistence mode: external winws/winws2 active (Web Console & live telemetry ready)",
+            "Coexistence mode: external winws/winws2 active (Desktop UI & telemetry live)",
         );
-    } else if has_real_canary && has_engine && !cli.headless && (is_windows_admin() || !external_byedpi_active) {
+    } else if has_real_canary && has_engine && !cli.headless && is_windows_admin() {
         let _ = resolve_path(&root, &cfg.paths.state_dir);
         daemon.start(rt.handle());
     }
 
-    if cli.open || cfg.web_ui.open_browser || (!cli.silent && !cli.headless) {
+    if cli.open {
         tray::open_url(&actual_url);
     }
 
     #[cfg(windows)]
     if !cli.headless {
-        let _ = tray::run_tray_loop(actual_url, config_path, daemon.clone(), rt.handle().clone());
-        daemon.stop();
-        let _ = srv_stop_tx.send(true);
+        let webview_dir = resolve_path(&root, &cfg.paths.state_dir).join("webview2");
+        let _ = tray::run_desktop_app(
+            actual_url,
+            config_path,
+            webview_dir,
+            cli.silent,
+            daemon.clone(),
+            rt.handle().clone(),
+            srv_stop_tx,
+        );
         return;
     }
 
-    println!("[zapret-forge-tray] Headless Web Console listening at {actual_url}");
+    println!("[zapret-forge] Headless API listening at {actual_url}");
     let _ = rt.block_on(tokio::signal::ctrl_c());
     daemon.stop();
     let _ = srv_stop_tx.send(true);

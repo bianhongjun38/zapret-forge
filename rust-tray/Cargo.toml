@@ -1,8 +1,8 @@
 [package]
 name = "zapret-forge-tray"
-version = "2.0.3"
+version = "3.0.0"
 edition = "2021"
-description = "Ultra-lightweight silent Windows system-tray anti-DPI workbench and self-healing guard"
+description = "Native Windows 11 Desktop Anti-DPI Workbench with WebView2, Fluent 2 Motion UI, and System Tray"
 license = "MIT"
 
 [dependencies]
@@ -26,9 +26,12 @@ tokio-rustls = "0.26"
 webpki-roots = "0.26"
 
 [target.'cfg(windows)'.dependencies]
+tao = "0.38"
+wry = "0.58"
 tray-icon = "0.19"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
