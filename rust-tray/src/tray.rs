@@ -12,8 +12,9 @@ mod win_tray {
     use std::path::PathBuf;
     use std::process::Command;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-    use tray_icon::{Icon, TrayIconBuilder};
+    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
     use windows_sys::Win32::System::Threading::{CreateMutexW, CREATE_NO_WINDOW};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -98,7 +99,7 @@ mod win_tray {
     fn set_autostart(enable: bool) {
         if enable {
             if let Ok(exe) = std::env::current_exe() {
-                let val = format!("\"{}\"", exe.to_string_lossy());
+                let val = format!("\"{}\" --silent", exe.to_string_lossy());
                 let _ = Command::new("reg")
                     .args(["add", AUTOSTART_REG_KEY, "/v", AUTOSTART_REG_NAME, "/t", "REG_SZ", "/d", &val, "/f"])
                     .creation_flags(CREATE_NO_WINDOW)
@@ -116,6 +117,7 @@ mod win_tray {
     fn make_shield_icon(tone: &str) -> Option<Icon> {
         let (r0, g0, b0) = match tone {
             "HEALTHY" => (16u8, 185u8, 129u8),              // Emerald
+            "COEXIST" => (20u8, 184u8, 166u8),              // Teal (Coexistence Active)
             "DEGRADED" | "SYN_COOLDOWN" => (245u8, 158u8, 11u8), // Amber
             "ERROR" => (239u8, 68u8, 68u8),                 // Rose
             _ => (56u8, 189u8, 248u8),                      // Sky Accent (Standby)
@@ -208,12 +210,15 @@ mod win_tray {
         let icon = make_shield_icon("STANDBY").ok_or_else(|| "Failed to build tray icon".to_string())?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .with_tooltip(format!("zapret-forge v{} — {ui_url}", env!("CARGO_PKG_VERSION")))
             .with_icon(icon)
             .build()
             .map_err(|e| format!("TrayIconBuilder failed: {e}"))?;
 
         let menu_rx = MenuEvent::receiver();
+        let tray_rx = TrayIconEvent::receiver();
+        let mut last_left_open = Instant::now() - Duration::from_secs(5);
         let mut last_visual_state = String::new();
 
         unsafe {
@@ -221,6 +226,19 @@ mod win_tray {
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 if msg.message == WM_TIMER {
+                    while let Ok(tev) = tray_rx.try_recv() {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = tev
+                        {
+                            if last_left_open.elapsed() >= Duration::from_millis(800) {
+                                last_left_open = Instant::now();
+                                open_url(&ui_url);
+                            }
+                        }
+                    }
                     while let Ok(ev) = menu_rx.try_recv() {
                         if ev.id == open_item.id() {
                             open_url(&ui_url);

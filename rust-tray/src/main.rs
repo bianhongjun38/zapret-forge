@@ -20,7 +20,8 @@ mod watchdog;
 
 use clap::Parser;
 use config::{atomic_write_json, load_config, resolve_path, validate_config, ForgeConfig};
-use engines::detect_available_engines;
+use benchmark::read_legacy_winws_status;
+use engines::{detect_available_engines, is_windows_admin, query_running_engines};
 use probes::detect_physical_source_ip;
 use rust_embed::RustEmbed;
 use server::{bind_loopback_listener, build_router, AppState};
@@ -50,6 +51,10 @@ struct Cli {
     /// Open Web Console in default browser on startup
     #[arg(long)]
     open: bool,
+
+    /// Start silently in system tray without opening Web Console (used by Windows autostart)
+    #[arg(long)]
+    silent: bool,
 
     /// Auto-start the anti-DPI watchdog daemon immediately on boot
     #[arg(long)]
@@ -201,7 +206,15 @@ fn main() {
             .await;
     });
 
-    // Auto-start daemon if requested or if local binaries + non-placeholder canary exist
+    // Coexistence guard: detect if an external winws-dpi-shield / winws2 instance is already running
+    let running = query_running_engines();
+    let external_kernel_active = running["winws2.exe"].as_array().is_some_and(|a| !a.is_empty())
+        || running["winws.exe"].as_array().is_some_and(|a| !a.is_empty());
+    let external_byedpi_active = running["ciadpi.exe"].as_array().is_some_and(|a| !a.is_empty());
+    let legacy_present = read_legacy_winws_status(&cfg).is_some();
+    let external_active = external_kernel_active || (external_byedpi_active && legacy_present);
+
+    // Auto-start daemon only when explicitly requested OR when no external engine is already guarding the host
     let has_real_canary = cfg
         .canaries
         .iter()
@@ -210,12 +223,20 @@ fn main() {
     let has_engine = avail["winws2"]["available"] == true
         || avail["winws"]["available"] == true
         || avail["byedpi"]["available"] == true;
-    if cli.autostart_daemon || (has_real_canary && has_engine && !cli.headless) {
+    if cli.autostart_daemon {
+        let _ = resolve_path(&root, &cfg.paths.state_dir);
+        daemon.start(rt.handle());
+    } else if external_active {
+        daemon.set_standby_state(
+            "COEXIST",
+            "Coexistence mode: external winws/winws2 active (Web Console & live telemetry ready)",
+        );
+    } else if has_real_canary && has_engine && !cli.headless && (is_windows_admin() || !external_byedpi_active) {
         let _ = resolve_path(&root, &cfg.paths.state_dir);
         daemon.start(rt.handle());
     }
 
-    if cli.open || cfg.web_ui.open_browser {
+    if cli.open || cfg.web_ui.open_browser || (!cli.silent && !cli.headless) {
         tray::open_url(&actual_url);
     }
 

@@ -7,7 +7,7 @@ use rustls::{ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureSc
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -32,6 +32,17 @@ fn is_virtual_ip(addr: Ipv4Addr) -> bool {
     false
 }
 
+fn select_physical_ip(candidates: &[Ipv4Addr]) -> Option<Ipv4Addr> {
+    // Prefer a non-virtual physical LAN/host IP that is not a .1 virtual bridge gateway
+    if let Some(ip) = candidates.iter().find(|ip| !is_virtual_ip(**ip) && ip.octets()[3] != 1) {
+        return Some(*ip);
+    }
+    if let Some(ip) = candidates.iter().find(|ip| !is_virtual_ip(**ip)) {
+        return Some(*ip);
+    }
+    candidates.first().copied()
+}
+
 pub fn detect_physical_source_ip() -> Option<String> {
     let mut candidates: Vec<Ipv4Addr> = Vec::new();
     for probe in ["223.5.5.5:53", "114.114.114.114:53", "119.29.29.29:53"] {
@@ -46,12 +57,25 @@ pub fn detect_physical_source_ip() -> Option<String> {
             }
         }
     }
-    for ip in &candidates {
-        if !is_virtual_ip(*ip) {
-            return Some(ip.to_string());
+    // Enumerate local hostname IPv4 addresses as fallback when TUN owns the default route (198.18.0.0/15)
+    for env_key in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(host) = std::env::var(env_key) {
+            let trimmed = host.trim();
+            if !trimmed.is_empty() {
+                if let Ok(addrs) = (trimmed, 0u16).to_socket_addrs() {
+                    for sa in addrs {
+                        if let SocketAddr::V4(v4) = sa {
+                            let ip = *v4.ip();
+                            if !candidates.contains(&ip) {
+                                candidates.push(ip);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    candidates.first().map(|ip| ip.to_string())
+    select_physical_ip(&candidates).map(|ip| ip.to_string())
 }
 
 pub async fn connect_bound(
@@ -537,5 +561,16 @@ mod tests {
         let r = probe_http("127.0.0.1", 1, "evil.com\r\nX-Bad: 1", "/", false, false, Duration::from_millis(200), None).await;
         assert_eq!(r["ok"], false);
         assert_eq!(r["error"], "INVALID_HEADER_CHARS");
+    }
+
+    #[test]
+    fn test_select_physical_ip_skips_clash_tun() {
+        let tun = Ipv4Addr::new(198, 18, 0, 1);
+        let bridge = Ipv4Addr::new(192, 168, 56, 1);
+        let lan = Ipv4Addr::new(10, 20, 30, 40);
+        assert!(is_virtual_ip(tun));
+        assert!(!is_virtual_ip(lan));
+        assert_eq!(select_physical_ip(&[tun, bridge, lan]), Some(lan));
+        assert_eq!(select_physical_ip(&[tun, bridge]), Some(bridge));
     }
 }

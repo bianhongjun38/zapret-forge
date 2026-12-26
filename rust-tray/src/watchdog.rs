@@ -73,6 +73,14 @@ impl DaemonController {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
+    pub fn set_standby_state(&self, state: &str, note: &str) {
+        if let Ok(mut st) = self.status.lock() {
+            st.running = false;
+            st.state = state.to_string();
+            st.note = note.to_string();
+        }
+    }
+
     pub fn notify_reload(&self) {
         if let Ok((cfg, _)) = load_config(&self.config_path) {
             if let Ok(mut st) = self.status.lock() {
