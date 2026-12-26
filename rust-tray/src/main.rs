@@ -120,7 +120,7 @@ fn materialize_bundled_assets(root: &Path, config_path: &Path) {
 }
 
 fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
     let config_path = cli.config.unwrap_or_else(default_config_path);
     let (cfg, root) = load_config(&config_path).unwrap_or_else(|_| {

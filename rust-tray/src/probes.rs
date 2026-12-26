@@ -153,7 +153,9 @@ impl ServerCertVerifier for LeafPinVerifier {
 
 fn build_pinning_connector(captured: Arc<Mutex<Option<String>>>) -> TlsConnector {
     let verifier = Arc::new(LeafPinVerifier { captured_fp: captured });
-    let cfg = ClientConfig::builder()
+    let cfg = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("tls versions")
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();

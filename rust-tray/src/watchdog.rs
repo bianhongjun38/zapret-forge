@@ -10,7 +10,7 @@ use crate::privacy::redact_secrets_text;
 use crate::probes::{detect_physical_source_ip, probe_canary, probe_socks5};
 use crate::strategies::{compile_winws2_args, Winws2CompileOpts};
 use chrono::Local;
-use serde_json::{json, Value};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -211,7 +211,6 @@ async fn run_watchdog_loop(ctrl: Arc<DaemonController>, mut shutdown: watch::Rec
     let mut compiled_sig = compute_compiled_sig(&cfg, &root, None);
     let mut config_mtime: Option<SystemTime> = fs::metadata(&ctrl.config_path).ok().and_then(|m| m.modified().ok());
     let mut dpi_fail_streak = 0u32;
-    let mut syn_cooldown = false;
     let mut macro_rotations = 0u32;
     let mut fallback_idx = 0usize;
     let mut on_fallback_rounds = 0u32;
@@ -339,9 +338,8 @@ async fn run_watchdog_loop(ctrl: Arc<DaemonController>, mut shutdown: watch::Rec
         }
         let only_syn_timeout = req_syn_timeout && !req_dpi_fail;
 
-        let (state_str, note_str, force_write) = if req_ok {
+        let (state_str, note_str, force_write, syn_cooldown) = if req_ok {
             dpi_fail_streak = 0;
-            syn_cooldown = false;
             if active_override.is_some() {
                 on_fallback_rounds += 1;
                 if on_fallback_rounds >= cfg.watchdog.primary_retry_rounds.max(5) {
@@ -353,14 +351,12 @@ async fn run_watchdog_loop(ctrl: Arc<DaemonController>, mut shutdown: watch::Rec
                     append_log(&log_file, &format!("Restored primary: engine={e} ok={ok} ({m})"));
                 }
             }
-            ("HEALTHY", "", false)
+            ("HEALTHY", "", false, false)
         } else if only_syn_timeout {
-            syn_cooldown = true;
             dpi_fail_streak = 0;
             append_log(&log_file, "SYN_TIMEOUT cooldown detected; holding strategy to avoid self-poisoning.");
-            ("SYN_COOLDOWN", "Holding strategy during SYN timeout", true)
+            ("SYN_COOLDOWN", "Holding strategy during SYN timeout", true, true)
         } else {
-            syn_cooldown = false;
             dpi_fail_streak += 1;
             let fail_th = cfg.watchdog.fail_threshold.max(1);
             let rot_cd = Duration::from_secs(cfg.watchdog.rotate_cooldown_sec.max(10));
@@ -380,9 +376,9 @@ async fn run_watchdog_loop(ctrl: Arc<DaemonController>, mut shutdown: watch::Rec
                 let (e, ok, m) = sup.start_primary(active_override.as_deref(), None);
                 compiled_sig = compute_compiled_sig(&cfg, &root, active_override.as_deref());
                 append_log(&log_file, &format!("Macro rotation #{macro_rotations} -> {:?}: engine={e} ok={ok} ({m})", next_strat));
-                ("ROTATED", "Rotated to fallback strategy", true)
+                ("ROTATED", "Rotated to fallback strategy", true, false)
             } else {
-                ("DEGRADED", "Required canary L7 DPI failure", true)
+                ("DEGRADED", "Required canary L7 DPI failure", true, false)
             }
         };
 
@@ -407,10 +403,10 @@ async fn run_watchdog_loop(ctrl: Arc<DaemonController>, mut shutdown: watch::Rec
             "canaries": results,
             "byedpi": byedpi_res,
         });
+        let primary_alive = sup.is_primary_alive();
         let tel_sig = format!(
-            "{state_str}|{note_str}|{}|{}|{active_strat}|{macro_rotations}|{dpi_fail_streak}|{syn_cooldown}|{:?}|{}",
+            "{state_str}|{note_str}|{}|{primary_alive}|{active_strat}|{macro_rotations}|{dpi_fail_streak}|{syn_cooldown}|{:?}|{}",
             sup.primary_engine,
-            sup.is_primary_alive(),
             cur_ip,
             sup.rotation_events.len()
         );
@@ -424,7 +420,7 @@ async fn run_watchdog_loop(ctrl: Arc<DaemonController>, mut shutdown: watch::Rec
                 "state": state_str,
                 "note": note_str,
                 "primary_engine": sup.primary_engine,
-                "primary_alive": sup.is_primary_alive(),
+                "primary_alive": primary_alive,
                 "circular_enabled": cfg.circular_enabled,
                 "active_strategy": active_strat,
                 "macro_rotations": macro_rotations,
