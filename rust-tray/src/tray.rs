@@ -396,20 +396,17 @@ mod win_desktop {
                 } => {
                     window.set_visible(false);
                 }
-                Event::UserEvent(UserEvent::Tray(tev)) => {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = tev
-                    {
-                        if last_tray_toggle.elapsed() >= Duration::from_millis(350) {
-                            last_tray_toggle = Instant::now();
-                            if window.is_visible() && !window.is_minimized() {
-                                window.set_visible(false);
-                            } else {
-                                show_and_focus(&window);
-                            }
+                Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                })) => {
+                    if last_tray_toggle.elapsed() >= Duration::from_millis(350) {
+                        last_tray_toggle = Instant::now();
+                        if window.is_visible() && !window.is_minimized() {
+                            window.set_visible(false);
+                        } else {
+                            show_and_focus(&window);
                         }
                     }
                 }
