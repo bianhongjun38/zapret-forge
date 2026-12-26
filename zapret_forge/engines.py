@@ -54,7 +54,11 @@ def detect_available_engines(cfg: dict[str, Any], root: Path) -> dict[str, dict[
         and is_readable_file(w2_lua / "zapret-antidpi.lua")
     )
     w2_auto_ok = is_readable_file(w2_lua / "zapret-auto.lua")
-    w2_ok = is_readable_file(w2_exe) and w2_lua_ok
+    w2_drv_ok = is_readable_file(w2_exe.parent / "WinDivert.dll") and is_readable_file(w2_exe.parent / "WinDivert64.sys")
+    w2_ok = is_readable_file(w2_exe) and w2_lua_ok and w2_drv_ok
+
+    w1_drv_ok = is_readable_file(w1_exe.parent / "WinDivert.dll") and is_readable_file(w1_exe.parent / "WinDivert64.sys")
+    w1_ok = is_readable_file(w1_exe) and w1_drv_ok
 
     return {
         "winws2": {
@@ -62,12 +66,14 @@ def detect_available_engines(cfg: dict[str, Any], root: Path) -> dict[str, dict[
             "circular_ready": w2_ok and w2_auto_ok,
             "exe": str(w2_exe),
             "exe_readable": is_readable_file(w2_exe),
+            "driver_readable": w2_drv_ok,
             "lua_readable": w2_lua_ok,
             "auto_lua_readable": w2_auto_ok,
         },
         "winws": {
-            "available": is_readable_file(w1_exe),
+            "available": w1_ok,
             "exe": str(w1_exe),
+            "driver_readable": w1_drv_ok,
         },
         "byedpi": {
             "available": is_readable_file(bd_exe),
@@ -212,6 +218,7 @@ class EngineSupervisor:
                         self.root,
                         override_strategy_id=override_strategy_id,
                         ttl_override=ttl_override,
+                        require_auto_lua=True,
                     )
                 else:
                     exe = resolve_path(self.root, self.cfg["paths"]["winws_exe"])
@@ -224,20 +231,19 @@ class EngineSupervisor:
                 if not is_readable_file(exe):
                     raise PermissionError(f"Engine binary unreadable (ACL or missing): {exe}")
 
-                stderr_f = self.stderr_path.open("wb")
-                self._stderr_offset = 0
                 creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                proc = subprocess.Popen(
-                    [str(exe), *args],
-                    cwd=str(exe.parent),
-                    stdout=subprocess.DEVNULL,
-                    stderr=stderr_f,
-                    creationflags=creationflags,
-                )
+                with self.stderr_path.open("wb") as stderr_f:
+                    self._stderr_offset = 0
+                    proc = subprocess.Popen(
+                        [str(exe), *args],
+                        cwd=str(exe.parent),
+                        stdout=subprocess.DEVNULL,
+                        stderr=stderr_f,
+                        creationflags=creationflags,
+                    )
                 time.sleep(0.8)
                 rc = proc.poll()
                 if rc is not None:
-                    stderr_f.close()
                     tail = self.read_stderr_tail(300)
                     last_err = f"{eng} exited immediately rc={rc}: {tail}"
                     continue

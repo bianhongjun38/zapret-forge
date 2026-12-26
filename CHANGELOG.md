@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.1.0 (2026-12-26)
+
+### Deep Integration with `winws-dpi-shield` & Code Audit Hardening
+- **Full-Chain Integration & Self-Check (`zapret_forge/integrate.py`)**: Added `forge.py integrate` (binary sync + legacy `watchdog.json` & `pool-asia.json` migration) and `forge.py selfcheck` (6-stage verification across config/ACL/WinDivert drivers, compiler dry-run, live processes & legacy `winws` coexistence, multi-protocol canaries + ByeDPI, CRLF Bridge `/cdn-cgi/trace`, and 6-dim boundary).
+- **Fused RFC 7230 CRLF Bridge (`zapret_forge/crlf_bridge.py`)**: Evolved from `winws-dpi-shield` with dual pool schema support (`pool` + `asia_ips/all_ips`) and strict physical NIC `local_addr` binding (immune to Clash TUN loops), plus `scripts/install-bridge-task.ps1` and `forge.py bridge --test`.
+- **Fused DPI Phase Monitor (`zapret_forge/phase_monitor.py`)**: Compares physical-NIC direct probes against orthogonal ByeDPI vectors (`--conn-ip` bound, ephemeral ports, TLS/HTTP/TCP).
+- **Anti-Poisoning Watchdog & Hot-Reload (`zapret_forge/watchdog.py`, `probes.py`)**: Separated `SYN_TIMEOUT` (IP cooldown -> hold strategy, slower cadence) from `DPI_FAIL` / `CERT_MISMATCH` (trigger rotation), added live compiled-config hash hot-reload when edited via Web UI, auto-return to primary strategy after `primary_retry_rounds`, and 2 MB log rotation.
+- **Critical Code-Audit Bug Fixes**:
+  - Fixed `flowseal_fakedsplit_ts` `fakedsplit` parameter (`pos=1,midsld` -> `pos=midsld`) matching `zapret-antidpi.lua`'s single-marker `resolve_pos()`.
+  - Fixed parent process file-descriptor leak on `winws2` stderr log handle in `engines.py` and added `WinDivert.dll`/`WinDivert64.sys` readability checks.
+  - Added `require_auto_lua` guard in `compile_winws2_args` + `:payload=all` propagation for non-TLS circular sets + thread-safe `hub.jobs` snapshots in `server.py`.
+  - Aligned default ByeDPI port to `13100` for drop-in compatibility with Clash/Mihomo `BYEDPI-SOCKS`, added `config/mihomo-dual-engine.example.yaml` and AliDNS `scripts/configure-doh.ps1`.
+- **Web Console Enhancements**: Added 1-click Full-Chain Self-Check card, live legacy `winws` coexistence telemetry, and CRLF Bridge test button.
+
 ## v1.0.0 (2026-12-25)
 
 ### Initial Forge Release

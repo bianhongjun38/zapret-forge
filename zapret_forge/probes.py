@@ -70,13 +70,20 @@ def _connect_bound(
 ) -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(timeout)
-    if src_ip:
+    try:
+        if src_ip:
+            try:
+                sock.bind((src_ip, 0))
+            except OSError:
+                pass
+        sock.connect((host, port))
+        return sock
+    except Exception:
         try:
-            sock.bind((src_ip, 0))
+            sock.close()
         except OSError:
             pass
-    sock.connect((host, port))
-    return sock
+        raise
 
 
 def probe_tls(
@@ -88,11 +95,25 @@ def probe_tls(
     timeout: float = 4.5,
     src_ip: str | None = None,
 ) -> dict[str, Any]:
-    """Perform TCP + TLS handshake with optional SHA-256 leaf cert pinning."""
+    """Perform TCP + TLS handshake with optional SHA-256 leaf cert pinning.
+
+    Explicitly separates SYN_TIMEOUT (TCP connect timeout / IP cooldown) from
+    DPI_FAIL (TLS handshake reset/EOF) and CERT_MISMATCH to prevent strategy self-poisoning.
+    """
     t0 = time.perf_counter()
     sock: socket.socket | None = None
     try:
-        sock = _connect_bound(host, port, timeout=timeout, src_ip=src_ip)
+        try:
+            sock = _connect_bound(host, port, timeout=timeout, src_ip=src_ip)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "state": "SYN_TIMEOUT",
+                "mode": "tls",
+                "rtt_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "error": f"SYN_TIMEOUT:{type(exc).__name__}:{exc}",
+            }
+
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -104,6 +125,7 @@ def probe_tls(
             if expected_fp and fp.lower() != expected_fp.lower().replace(":", ""):
                 return {
                     "ok": False,
+                    "state": "CERT_MISMATCH",
                     "mode": "tls",
                     "rtt_ms": rtt_ms,
                     "error": f"CERT_MISMATCH({fp[:16]})",
@@ -111,6 +133,7 @@ def probe_tls(
                 }
             return {
                 "ok": True,
+                "state": "OK",
                 "mode": "tls",
                 "rtt_ms": rtt_ms,
                 "error": "",
@@ -120,6 +143,7 @@ def probe_tls(
     except Exception as exc:
         return {
             "ok": False,
+            "state": "DPI_FAIL",
             "mode": "tls",
             "rtt_ms": round((time.perf_counter() - t0) * 1000.0, 1),
             "error": f"TLS_FAIL:{type(exc).__name__}:{exc}",
@@ -148,7 +172,16 @@ def probe_http(
     sock: socket.socket | None = None
     hdr_host = http_host or host
     try:
-        sock = _connect_bound(host, port, timeout=timeout, src_ip=src_ip)
+        try:
+            sock = _connect_bound(host, port, timeout=timeout, src_ip=src_ip)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "state": "SYN_TIMEOUT",
+                "mode": "http",
+                "rtt_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "error": f"SYN_TIMEOUT:{type(exc).__name__}:{exc}",
+            }
         prefix = "\r\n" if prepend_crlf else ""
         if ws_upgrade:
             req = (
@@ -162,7 +195,7 @@ def probe_http(
             ).encode("ascii")
         else:
             req = (
-                f"{prefix}HEAD {path or '/'} HTTP/1.1\r\n"
+                f"{prefix}GET {path or '/'} HTTP/1.1\r\n"
                 f"Host: {hdr_host}\r\n"
                 f"Connection: close\r\n"
                 f"User-Agent: Mozilla/5.0\r\n\r\n"
@@ -171,7 +204,7 @@ def probe_http(
         raw = sock.recv(2048)
         rtt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if not raw:
-            return {"ok": False, "mode": "http", "rtt_ms": rtt_ms, "error": "EMPTY_EOF"}
+            return {"ok": False, "state": "DPI_FAIL", "mode": "http", "rtt_ms": rtt_ms, "error": "EMPTY_EOF"}
         text = raw.decode("latin-1", errors="replace")
         status_line = text.splitlines()[0] if text.splitlines() else ""
         code = 0
@@ -186,6 +219,7 @@ def probe_http(
                     if any(k in loc for k in ("captive", "portal", "block", "warning", "172.", "10.")):
                         return {
                             "ok": False,
+                            "state": "DPI_FAIL",
                             "mode": "http",
                             "rtt_ms": rtt_ms,
                             "status_code": code,
@@ -199,6 +233,7 @@ def probe_http(
             err = "" if ok else f"HTTP_STATUS_{code}"
         return {
             "ok": ok,
+            "state": "OK" if ok else "DPI_FAIL",
             "mode": "http",
             "rtt_ms": rtt_ms,
             "status_code": code,
@@ -207,6 +242,7 @@ def probe_http(
     except Exception as exc:
         return {
             "ok": False,
+            "state": "DPI_FAIL",
             "mode": "http",
             "rtt_ms": round((time.perf_counter() - t0) * 1000.0, 1),
             "error": f"HTTP_FAIL:{type(exc).__name__}:{exc}",
@@ -230,12 +266,21 @@ def probe_tcp_raw(
     """Probe non-TLS / unknown-payload TCP (SS / SS-2022 / VMess / Mieru / custom binary).
 
     Verifies TCP handshake AND checks that sending initial non-TLS bytes does NOT elicit
-    an immediate DPI RST (connection reset within 250ms).
+    an immediate DPI RST (connection reset within 350ms).
     """
     t0 = time.perf_counter()
     sock: socket.socket | None = None
     try:
-        sock = _connect_bound(host, port, timeout=timeout, src_ip=src_ip)
+        try:
+            sock = _connect_bound(host, port, timeout=timeout, src_ip=src_ip)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "state": "SYN_TIMEOUT",
+                "mode": "tcp",
+                "rtt_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "error": f"SYN_TIMEOUT:{type(exc).__name__}:{exc}",
+            }
         connect_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if send_probe_bytes:
             # 32 pseudo-random-looking high-entropy bytes (mimics SS/VMess/Mieru header)
@@ -244,20 +289,20 @@ def probe_tcp_raw(
             sock.settimeout(0.35)
             try:
                 resp = sock.recv(64)
-                # Receiving data or clean silence (timeout) means no immediate DPI RST!
-                # An immediate EOF with 0 bytes could be server rejecting invalid key (still reached server!).
                 _ = resp
             except socket.timeout:
                 pass
             except ConnectionResetError as exc:
                 return {
                     "ok": False,
+                    "state": "DPI_FAIL",
                     "mode": "tcp",
                     "rtt_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                     "error": f"TCP_DPI_RST:{exc}",
                 }
         return {
             "ok": True,
+            "state": "OK",
             "mode": "tcp",
             "rtt_ms": connect_ms,
             "error": "",
@@ -265,6 +310,7 @@ def probe_tcp_raw(
     except Exception as exc:
         return {
             "ok": False,
+            "state": "DPI_FAIL",
             "mode": "tcp",
             "rtt_ms": round((time.perf_counter() - t0) * 1000.0, 1),
             "error": f"TCP_FAIL:{type(exc).__name__}:{exc}",
@@ -389,6 +435,7 @@ def probe_canary(canary: dict[str, Any], src_ip: str | None = None) -> dict[str,
             http_host=str(canary.get("http_host", "")),
             path=str(canary.get("http_path", "/")),
             ws_upgrade=bool(canary.get("ws_upgrade", False)),
+            prepend_crlf=bool(canary.get("prepend_crlf", False)),
             src_ip=src_ip,
         )
     else:

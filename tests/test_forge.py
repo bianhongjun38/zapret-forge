@@ -20,7 +20,10 @@ from zapret_forge.config import (
     save_config,
     validate_config,
 )
+from zapret_forge.crlf_bridge import PoolManager
+from zapret_forge.integrate import migrate_winws_shield_config
 from zapret_forge.nodes import extract_nodes_from_text
+from zapret_forge.probes import probe_tls
 from zapret_forge.server import create_server
 from zapret_forge.strategies import (
     STRATEGY_VAULT,
@@ -84,6 +87,10 @@ class TestStrategyCompilerAndVisualizer(unittest.TestCase):
         for sid, spec in STRATEGY_VAULT.items():
             flow = build_packet_flow(spec)
             self.assertGreaterEqual(flow["packet_count"], 1, f"Empty flow for {sid}")
+            # Guard against zapret2 fakedsplit single-pos resolve_pos bug
+            for act in spec.actions:
+                if act.func == "fakedsplit" and "pos" in act.params:
+                    self.assertNotIn(",", act.params["pos"], f"fakedsplit takes single pos marker in {sid}")
             if spec.transport == "tcp":
                 w2_single = compile_winws2_args(cfg, root, override_strategy_id=sid, allow_empty_sets=True)
                 self.assertTrue(any("--lua-desync=" in x for x in w2_single))
@@ -214,6 +221,48 @@ class TestWebServerSecurityAndApi(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+
+class TestWinwsIntegrationAndCrlfPool(unittest.TestCase):
+    def test_pool_manager_reads_both_forge_and_legacy_schemas(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p1 = Path(td) / "forge-pool.json"
+            atomic_write_json(p1, {"pool": [{"ip": "104.17.1.1"}, {"ip": "172.64.2.2"}]})
+            pm1 = PoolManager(p1)
+            self.assertEqual(pm1.ips, ["104.17.1.1", "172.64.2.2"])
+
+            p2 = Path(td) / "legacy-pool.json"
+            atomic_write_json(p2, {"asia_ips": ["104.18.3.3"], "all_ips": ["104.18.3.3", "172.67.4.4"]})
+            pm2 = PoolManager(p2)
+            self.assertEqual(pm2.ips, ["104.18.3.3", "172.67.4.4"])
+
+    def test_migrate_legacy_winws_shield_config(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            legacy_cfg = root / "old" / "watchdog.json"
+            atomic_write_json(
+                legacy_cfg,
+                {
+                    "engine": "winws2",
+                    "wf_priority": 1200,
+                    "primary_target": {"name": "HK", "host": "198.51.100.10", "port": 38545, "sni": "example.com"},
+                    "secondary_target": {"enabled": True, "name": "JP", "host": "198.51.100.20", "port": 8880, "sni": "example.org"},
+                    "byedpi": {"enabled": True, "listen_port": 13100},
+                },
+            )
+            dst_cfg = root / "config" / "forge.json"
+            rep = migrate_winws_shield_config(legacy_cfg, dst_cfg)
+            self.assertEqual(rep["canaries"], 2)
+            self.assertEqual(rep["tls_ips"], 2)
+            migrated, _ = load_config(dst_cfg)
+            self.assertEqual(validate_config(migrated), [])
+            self.assertEqual(migrated["byedpi"]["listen_port"], 13100)
+
+    def test_probe_tls_distinguishes_syn_timeout(self) -> None:
+        # Unreachable closed localhost port fails at TCP connect -> SYN_TIMEOUT (never DPI_FAIL)
+        r = probe_tls("127.0.0.1", 1, timeout=0.3)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["state"], "SYN_TIMEOUT")
 
 
 if __name__ == "__main__":

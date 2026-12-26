@@ -134,10 +134,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "byedpi": {
         "enabled": True,
         "listen_host": "127.0.0.1",
-        "listen_port": 1088,
+        "listen_port": 13100,
         "tls_only": False,  # False supports non-TLS TCP (HTTP/WS/SS/VMess/Mieru) too!
         "extra_args": ["-o1", "-s1", "-f-1", "-r1+s", "-An"],
         "probe_target_id": "primary-node",
+    },
+    "crlf_bridge": {
+        "enabled": False,
+        "listen_host": "127.0.0.1",
+        "listen_port": 18880,
+        "bind_physical": True,
+    },
+    "legacy_winws": {
+        "status_file": "",
     },
     "spoofdpi": {
         "enabled": False,
@@ -156,8 +165,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "watchdog": {
         "check_interval_sec": 25,
+        "cooldown_check_interval_sec": 90,
         "fail_threshold": 2,
         "rotate_cooldown_sec": 30,
+        "primary_retry_rounds": 20,
         "network_reprobe_on_change": True,
         "auto_fallback_to_winws": True,
     },

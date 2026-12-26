@@ -38,8 +38,11 @@ from .config import (
     strip_meta,
     validate_config,
 )
+from .crlf_bridge import run_bridge_selftest
 from .engines import detect_available_engines, query_running_engines
+from .integrate import read_legacy_winws_status, run_full_selfcheck
 from .nodes import apply_extracted_nodes, extract_nodes_from_text
+from .phase_monitor import probe_dpi_phase
 from .probes import detect_physical_source_ip, probe_canary
 from .strategies import (
     STRATEGY_VAULT,
@@ -90,6 +93,9 @@ class ForgeStateHub:
         except Exception as exc:
             compile_err = str(exc)
 
+        with self._lock:
+            jobs_snapshot = dict(self.jobs)
+
         return {
             "version": __version__,
             "is_admin": is_windows_admin(),
@@ -99,13 +105,15 @@ class ForgeStateHub:
             "engines_available": detect_available_engines(cfg, root),
             "running_processes": query_running_engines(),
             "telemetry": telemetry,
+            "legacy_winws": read_legacy_winws_status(cfg),
             "boundary": boundary,
             "benchmark": bench,
+            "selfcheck": self.read_json_if_exists(state_dir / "selfcheck-latest.json"),
             "cf_pool": cf_pool,
             "snapshots": list_snapshots(cfg, root),
             "compiled_winws2_preview": " ".join(compiled_v2),
             "compile_error": compile_err,
-            "jobs": self.jobs,
+            "jobs": jobs_snapshot,
         }
 
     def start_job(self, name: str, fn: Any) -> dict[str, Any]:
@@ -263,7 +271,9 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"lines": lines})
                 return
             if path == "/api/jobs":
-                self._send_json({"jobs": hub.jobs})
+                with hub._lock:
+                    snap = dict(hub.jobs)
+                self._send_json({"jobs": snap})
                 return
 
             self._send_json({"error": f"Unknown route: {path}"}, 404)
@@ -404,6 +414,52 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"error": str(exc)}, 400)
                     return
                 self._send_json({"ok": True, "config": strip_meta(restored)})
+                return
+
+            if path == "/api/selfcheck/run":
+                include_boundary = bool(body.get("include_boundary", True))
+                include_bridge = bool(body.get("include_bridge", True))
+
+                def _job() -> dict[str, Any]:
+                    cfg, root = hub.load()
+                    rep = run_full_selfcheck(
+                        hub.config_path,
+                        include_boundary=include_boundary,
+                        include_bridge=include_bridge,
+                    )
+                    atomic_write_json(resolve_path(root, cfg["paths"]["state_dir"]) / "selfcheck-latest.json", rep)
+                    return rep
+
+                job = hub.start_job("selfcheck", _job)
+                self._send_json(job, HTTPStatus.ACCEPTED)
+                return
+
+            if path == "/api/bridge/test":
+                cfg, root = hub.load()
+                br = cfg.get("crlf_bridge", {})
+                pool_path = resolve_path(root, cfg["cf_pool"]["pool_file"])
+                res = run_bridge_selftest(
+                    str(br.get("listen_host", "127.0.0.1")),
+                    int(br.get("listen_port", 18880)),
+                    pool_path,
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/phase/run":
+                target = body.get("target")
+
+                def _job() -> dict[str, Any]:
+                    cfg, root = hub.load()
+                    ciadpi = resolve_path(root, cfg["paths"]["ciadpi_exe"])
+                    t = target or next(
+                        (c for c in cfg.get("canaries", []) if c.get("host") and c.get("host") != "203.0.113.10"),
+                        {"host": "1.1.1.1", "port": 443, "probe_mode": "tls", "sni": "cloudflare.com"},
+                    )
+                    return probe_dpi_phase(ciadpi, t, rounds=1)
+
+                job = hub.start_job("phase", _job)
+                self._send_json(job, HTTPStatus.ACCEPTED)
                 return
 
             if path == "/api/visualize":

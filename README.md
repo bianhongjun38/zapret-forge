@@ -62,16 +62,22 @@
 
 ## 快速开始
 
-### 1. 准备配置与二进制
+### 1. 从现有 `winws-dpi-shield` / 本机 `zapret` 一键融合迁移
 ```powershell
-Copy-Item config\forge.example.json config\forge.json
-# 按 bin\README.md 将上游 zapret2 / zapret / byedpi 放入 bin\ 对应目录
+# 自动同步本地 winws2 / winws / ByeDPI 二进制、CF 池并迁移旧 watchdog.json（私有配置保存在 gitignored 的 config/forge.json）
+python forge.py integrate `
+  --winws2-dir path\to\zapret2 `
+  --winws1-dir path\to\zapret\binaries\windows-x86_64 `
+  --byedpi-dir path\to\byedpi `
+  --legacy-config path\to\winws-dpi-shield\config\watchdog.json `
+  --cf-pool path\to\pool-asia.json
 ```
 
-### 2. 环境体检与 6 维网络边界测绘（无需管理员权限）
+### 2. 全链路一键自检（配置/ACL/编译器/实时金丝雀/ByeDPI/CRLF桥接/6维边界）
 ```powershell
 python forge.py doctor
-python forge.py boundary --save
+python forge.py selfcheck --save
+python forge.py bridge --test
 ```
 
 ### 3. 导入 Clash / 订阅节点（自动分流 TLS / 非 TLS TCP / UDP）

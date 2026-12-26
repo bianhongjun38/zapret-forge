@@ -10,7 +10,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'doctor', 'ui', 'boundary', 'bench', 'compile', 'strategies', 'rollback', 'start', 'stop', 'install')]
+    [ValidateSet('status', 'doctor', 'selfcheck', 'ui', 'boundary', 'bench', 'bridge', 'compile', 'strategies', 'rollback', 'start', 'stop', 'install')]
     [string]$Action = 'status',
     [string]$Config = '',
     [string]$TaskName = 'ZapretForge-Watchdog',
@@ -44,6 +44,12 @@ switch ($Action) {
     }
     'doctor' {
         & $Python $ForgePy --config $Config doctor
+    }
+    'selfcheck' {
+        & $Python $ForgePy --config $Config selfcheck --save
+    }
+    'bridge' {
+        & $Python $ForgePy --config $Config bridge --test
     }
     'ui' {
         $extra = @('ui', '--port', "$Port")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
 import webbrowser
@@ -22,8 +23,16 @@ from .config import (
     save_config,
     validate_config,
 )
+from .crlf_bridge import run_bridge_selftest, run_bridge_server
 from .engines import detect_available_engines, query_running_engines
+from .integrate import (
+    migrate_winws_shield_config,
+    read_legacy_winws_status,
+    run_full_selfcheck,
+    sync_binaries_from_sources,
+)
 from .nodes import apply_extracted_nodes, extract_nodes_from_text
+from .phase_monitor import probe_dpi_phase
 from .probes import detect_physical_source_ip, probe_canary
 from .server import serve_forever
 from .strategies import (
@@ -120,6 +129,29 @@ def main(argv: list[str] | None = None) -> int:
     p_probe = sub.add_parser("probe", help="Run single multi-protocol canary probe on physical NIC")
     p_probe.add_argument("target", help="host:port[:tls|http|tcp[:sni]]")
 
+    p_sc = sub.add_parser("selfcheck", help="Run 7-stage end-to-end integration & link self-check")
+    p_sc.add_argument("--no-boundary", action="store_true")
+    p_sc.add_argument("--no-bridge", action="store_true")
+    p_sc.add_argument("--save", action="store_true")
+
+    p_int = sub.add_parser("integrate", help="Sync binaries & migrate config from existing winws / winws-dpi-shield")
+    p_int.add_argument("--winws2-dir", type=Path, default=None, help="Source folder containing winws2.exe + lua/")
+    p_int.add_argument("--winws1-dir", type=Path, default=None, help="Source folder containing winws.exe")
+    p_int.add_argument("--byedpi-dir", type=Path, default=None, help="Source folder containing ciadpi.exe")
+    p_int.add_argument("--legacy-config", type=Path, default=None, help="Path to winws-dpi-shield watchdog.json")
+    p_int.add_argument("--cf-pool", type=Path, default=None, help="Path to existing pool-asia.json / cf-pool.json")
+
+    p_br = sub.add_parser("bridge", help="Run or self-test RFC 7230 CRLF-prefix CF bridge")
+    p_br.add_argument("--host", default="")
+    p_br.add_argument("--port", type=int, default=0)
+    p_br.add_argument("--test", action="store_true", help="Run /cdn-cgi/trace CRLF self-test")
+    p_br.add_argument("--verbose", action="store_true")
+
+    p_ph = sub.add_parser("phase", help="Run DPI STRICT/LOOSE phase monitor with orthogonal ByeDPI vectors")
+    p_ph.add_argument("target", help="host:port[:tls|http|tcp[:sni]]")
+    p_ph.add_argument("--rounds", type=int, default=1)
+    p_ph.add_argument("--interval", type=int, default=10)
+
     args = parser.parse_args(argv)
     cfg, root = load_config(args.config)
 
@@ -132,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
                     "physical_source_ip": detect_physical_source_ip(),
                     "engines_available": detect_available_engines(cfg, root),
                     "running_processes": query_running_engines(),
+                    "legacy_winws": read_legacy_winws_status(cfg),
                 },
                 indent=2,
                 ensure_ascii=False,
@@ -242,6 +275,53 @@ def main(argv: list[str] | None = None) -> int:
         res = probe_canary(_parse_cli_target(args.target), src_ip=src_ip)
         print(json.dumps({"physical_source_ip": src_ip, "result": res}, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 1
+
+    if args.cmd == "selfcheck":
+        rep = run_full_selfcheck(
+            args.config,
+            include_boundary=not args.no_boundary,
+            include_bridge=not args.no_bridge,
+        )
+        if args.save:
+            atomic_write_json(resolve_path(root, cfg["paths"]["state_dir"]) / "selfcheck-latest.json", rep)
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+        return 0 if rep.get("overall_ok") else 1
+
+    if args.cmd == "integrate":
+        sync_rep = sync_binaries_from_sources(
+            root,
+            winws2_src=args.winws2_dir,
+            winws1_src=args.winws1_dir,
+            byedpi_src=args.byedpi_dir,
+        )
+        mig_rep = None
+        if args.legacy_config and args.legacy_config.exists():
+            dst_cfg = root / "config" / "forge.json"
+            mig_rep = migrate_winws_shield_config(args.legacy_config, dst_cfg, cf_pool_src=args.cf_pool)
+        elif args.cf_pool and args.cf_pool.exists():
+            dst_pool = resolve_path(root, cfg["cf_pool"]["pool_file"])
+            dst_pool.parent.mkdir(parents=True, exist_ok=True)
+            dst_pool.write_bytes(args.cf_pool.read_bytes())
+        print(json.dumps({"binaries_synced": sync_rep, "config_migrated": mig_rep}, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "bridge":
+        brcfg = cfg.get("crlf_bridge", {})
+        host = args.host or str(brcfg.get("listen_host", "127.0.0.1"))
+        port = args.port or int(brcfg.get("listen_port", 18880))
+        pool_path = resolve_path(root, cfg["cf_pool"]["pool_file"])
+        if args.test:
+            res = run_bridge_selftest(host, port, pool_path)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0 if res.get("ok") else 1
+        asyncio.run(run_bridge_server(host, port, pool_path, bind_physical=bool(brcfg.get("bind_physical", True)), verbose=args.verbose))
+        return 0
+
+    if args.cmd == "phase":
+        ciadpi = resolve_path(root, cfg["paths"]["ciadpi_exe"])
+        rep = probe_dpi_phase(ciadpi, _parse_cli_target(args.target), rounds=args.rounds, interval_sec=args.interval)
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+        return 0
 
     return 0
 

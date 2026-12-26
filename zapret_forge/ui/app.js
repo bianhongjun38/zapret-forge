@@ -171,13 +171,18 @@
     const kpis = document.getElementById("overview-kpis");
     clear(kpis);
     const tel = ov.telemetry;
+    const leg = ov.legacy_winws;
     const bnd = ov.boundary?.summary;
+    const legOk = leg ? Object.values(leg.targets || {}).filter((x) => x.state === "OK").length : 0;
+    const legTot = leg ? Object.keys(leg.targets || {}).length : 0;
     const cards = [
       {
         label: "守护状态",
-        val: tel ? tel.state : "待机 / 仅控制台",
-        sub: tel ? `引擎: ${tel.primary_engine} · 宏观轮换 ${tel.macro_rotations} 次` : "可直接在页面跑边界测绘与策略压测",
-        tone: tel?.state === "HEALTHY" ? "tone-ok" : "",
+        val: tel ? tel.state : (leg ? `联动运行 (${leg.version} ${leg.engine})` : "待机 / 仅控制台"),
+        sub: tel
+          ? `引擎: ${tel.primary_engine} · 宏观轮换 ${tel.macro_rotations} 次`
+          : (leg ? `实时监控 ${legOk}/${legTot} OK · 轮换 ${leg.rotations ?? 0} 次 · 更新于 ${leg.updated_at}` : "可直接在页面跑全链路自检与策略压测"),
+        tone: (tel?.state === "HEALTHY" || (leg && legOk === legTot && legTot > 0)) ? "tone-ok" : "",
       },
       {
         label: "当前活跃策略",
@@ -257,6 +262,56 @@
     preview.textContent = ov.compile_error
       ? `编译提示: ${ov.compile_error}`
       : `winws2.exe ${ov.compiled_winws2_preview}`;
+
+    const scWrap = document.getElementById("selfcheck-summary");
+    if (scWrap) {
+      clear(scWrap);
+      if (leg) {
+        const targetsStr = Object.entries(leg.targets || {})
+          .map(([k, v]) => `${k}:${v.state}(${v.ms ?? "-"}ms)`)
+          .join(" · ");
+        scWrap.appendChild(
+          el("div", { className: "engine-row" }, [
+            el("div", {}, [
+              el("strong", { text: `已联动本机 winws 守护 (${leg.version} · ${leg.engine})` }),
+              el("div", { className: "muted", text: targetsStr || "暂无目标数据" }),
+            ]),
+            el("span", {
+              className: `pill ${legOk === legTot && legTot > 0 ? "tone-ok" : "tone-warn"}`,
+              text: `${legOk}/${legTot} OK`,
+            }),
+          ])
+        );
+      }
+      const sc = ov.selfcheck;
+      if (sc && Array.isArray(sc.checks)) {
+        for (const item of sc.checks) {
+          const detail = item.stage === "live_canaries"
+            ? `金丝雀 ${item.passed}/${item.total} OK${item.byedpi_orthogonal ? ` · ByeDPI=${item.byedpi_orthogonal.ok ? item.byedpi_orthogonal.rtt_ms + "ms" : "FAIL"}` : ""}`
+            : item.stage === "crlf_bridge_selftest"
+              ? (item.result?.ok ? `200 OK · colo=${item.result.colo} · ${item.result.rtt_ms}ms` : (item.result?.error || "SKIP"))
+              : item.stage === "network_boundary"
+                ? `${item.summary?.udp_class} / ${item.summary?.icmp_class} · Fake TTL=${item.summary?.recommended_fake_ttl}`
+                : item.stage === "compiler_dryrun"
+                  ? `winws2(${item.details?.winws2_arg_count || 0} args, circular=${item.details?.winws2_circular}, allproto=${item.details?.winws2_allproto})`
+                  : item.stage;
+          scWrap.appendChild(
+            el("div", { className: "engine-row" }, [
+              el("div", {}, [
+                el("strong", { text: item.stage }),
+                el("div", { className: "muted", text: detail }),
+              ]),
+              el("span", {
+                className: `pill ${item.ok ? "tone-ok" : "tone-err"}`,
+                text: item.ok ? "PASS" : "FAIL",
+              }),
+            ])
+          );
+        }
+      } else if (!leg) {
+        scWrap.appendChild(el("div", { className: "muted", text: "点击右侧「运行全链路自检」对配置、二进制、金丝雀、CRLF 桥接与 6 维网络边界进行一次完整验活。" }));
+      }
+    }
   }
 
   /* ---------------- Fluid 3-Lane SVG Packet Flow Visualizer (Zero Clipping!) ---------------- */
@@ -676,6 +731,32 @@
 
   function wireActions() {
     document.getElementById("btn-refresh").addEventListener("click", refreshAll);
+
+    const scBtn = document.getElementById("btn-run-selfcheck");
+    if (scBtn) {
+      scBtn.addEventListener("click", async () => {
+        try {
+          showToast("正在运行 6 阶段全链路融合自检（约 6 秒）…");
+          await apiPost("/api/selfcheck/run", { include_boundary: true, include_bridge: true });
+          await pollJob("selfcheck", async (res) => {
+            showToast(res?.overall_ok ? "全链路自检全部 PASS！" : "全链路自检完成，请查看异常项。");
+            await refreshAll();
+          });
+        } catch (e) { showToast(`自检启动失败: ${e.message}`); }
+      });
+    }
+
+    const brBtn = document.getElementById("btn-test-bridge");
+    if (brBtn) {
+      brBtn.addEventListener("click", async () => {
+        try {
+          showToast("正在测试本地 RFC 7230 CRLF 桥接…");
+          const res = await apiPost("/api/bridge/test", {});
+          if (res.ok) showToast(`CRLF 桥接自测 PASS: colo=${res.colo} (${res.rtt_ms}ms)`);
+          else showToast(`CRLF 桥接自测未通过: ${res.error}`);
+        } catch (e) { showToast(`桥接测试失败: ${e.message}`); }
+      });
+    }
 
     // Strategy protocol filter chips
     const filterBar = document.getElementById("strategy-filters");

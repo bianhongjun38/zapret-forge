@@ -127,13 +127,13 @@ STRATEGY_VAULT: dict[str, StrategySpec] = {
             DesyncAction(
                 "fakedsplit",
                 {
-                    "pos": "1,midsld",
+                    "pos": "midsld",
                     "tcp_ts": "-600000",
                     "ip_id": "zero",
                     "nofake4": "",
                     "repeats": "4",
                 },
-                label="FakedSplit @ 1, midsld (BadTS)",
+                label="FakedSplit @ midsld (BadTS)",
             ),
         ),
         winws1_args=(
@@ -583,6 +583,7 @@ def compile_winws2_args(
     ttl_override: int | None = None,
     extra_target_ips: list[str] | None = None,
     allow_empty_sets: bool = False,
+    require_auto_lua: bool = False,
 ) -> list[str]:
     """Compile Target Sets into a complete, valid zapret2 v1.0.9 winws2.exe argument list.
 
@@ -610,6 +611,9 @@ def compile_winws2_args(
     need_udp_in = False
     use_circular_any = False
 
+    auto_lua_exists = (z2_lua / "zapret-auto.lua").exists()
+    allow_circular = (not require_auto_lua) or auto_lua_exists
+
     # First pass: determine global WinDivert filter requirements
     for s in active_sets:
         transport = s.get("transport", "tcp")
@@ -620,7 +624,8 @@ def compile_winws2_args(
             udp_ports.append(ports)
 
         use_circ = (
-            override_strategy_id is None
+            allow_circular
+            and override_strategy_id is None
             and cfg.get("circular_enabled", True)
             and s.get("strategy_mode") == "circular"
             and len(s.get("circular_strategies") or cfg.get("circular", {}).get("strategies", [])) >= 2
@@ -731,7 +736,8 @@ def compile_winws2_args(
             args.append(f"--out-range={out_range}")
 
         use_circ = (
-            override_strategy_id is None
+            allow_circular
+            and override_strategy_id is None
             and cfg.get("circular_enabled", True)
             and s.get("strategy_mode") == "circular"
         )
@@ -739,8 +745,11 @@ def compile_winws2_args(
         chain_ids = [sid for sid in chain_ids if sid in STRATEGY_VAULT and STRATEGY_VAULT[sid].transport == transport]
 
         if use_circ and len(chain_ids) >= 2:
+            proto = s.get("protocol", "tls")
             if transport == "tcp":
                 args.append(f"--in-range=-s{int(circ_cfg.get('maxseq', 32768)) + 1460}")
+            if proto in {"unknown", "mixed", "quic"}:
+                args.append("--payload=all")
             circ_fn = "forge_circular" if forge_telemetry.exists() else "circular"
             c_parts = [
                 circ_fn,
@@ -757,6 +766,10 @@ def compile_winws2_args(
             for idx, sid in enumerate(chain_ids, start=1):
                 spec = get_strategy(sid)
                 for action in spec.actions:
+                    if proto in {"unknown", "mixed"} and action.func not in {"syndata", "wssize_fixer", "oob"}:
+                        patched_params = dict(action.params)
+                        patched_params.setdefault("payload", "all")
+                        action = DesyncAction(action.func, patched_params, action.payload, action.label)
                     args.append(_format_lua_desync(action, strategy_num=idx, ttl_override=ttl_override))
         else:
             sid = override_strategy_id or s.get("strategy_id") or cfg.get("active_strategy", "campus_syndata_badseq")
@@ -847,7 +860,7 @@ def compile_byedpi_args(
         "--ip",
         str(bcfg.get("listen_host", "127.0.0.1")),
         "--port",
-        str(int(bcfg.get("listen_port", 1088))),
+        str(int(bcfg.get("listen_port", 13100))),
     ]
     if conn_ip:
         args.extend(["--conn-ip", conn_ip])

@@ -73,6 +73,19 @@
         <article class="card">
           <div class="card-head">
             <div>
+              <h2>全链路融合自检 (Self-Check) &amp; winws 联动遥测</h2>
+              <p class="muted">一键校验配置/ACL/编译器、实时金丝雀、ByeDPI 正交链路、CRLF 桥接与 6 维网络边界</p>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-run-selfcheck" class="btn btn-primary">运行全链路自检</button>
+            </div>
+          </div>
+          <div id="selfcheck-summary" class="stack-list"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
               <h2>编译后的 winws2 实时命令行预览</h2>
               <p class="muted">根据当前分组、排除模板与 circular 轮换链自动生成</p>
             </div>
@@ -272,7 +285,10 @@
           <article class="card">
             <div class="card-head">
               <h2>Cloudflare 多子网 (/16 &amp; /24) WS 优选池</h2>
-              <button type="button" id="btn-refresh-cf" class="btn btn-primary">刷新 CF 优选池</button>
+              <div class="btn-row">
+                <button type="button" id="btn-test-bridge" class="btn btn-secondary">测试 CRLF 桥接</button>
+                <button type="button" id="btn-refresh-cf" class="btn btn-primary">刷新 CF 优选池</button>
+              </div>
             </div>
             <div class="form-grid">
               <label class="field">
