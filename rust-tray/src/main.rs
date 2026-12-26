@@ -20,8 +20,8 @@ mod watchdog;
 
 use clap::Parser;
 use config::{atomic_write_json, load_config, resolve_path, validate_config, ForgeConfig};
-use benchmark::read_legacy_winws_status;
-use engines::{detect_available_engines, is_windows_admin, query_running_engines};
+use benchmark::legacy_winws_fresh_engine;
+use engines::{detect_available_engines, is_local_port_listening, is_windows_admin, query_running_engines};
 use probes::detect_physical_source_ip;
 use rust_embed::RustEmbed;
 use server::{bind_loopback_listener, build_router, AppState};
@@ -206,13 +206,15 @@ fn main() {
             .await;
     });
 
-    // Coexistence guard: detect if an external winws-dpi-shield / winws2 instance is already running
+    // Coexistence guard: detect external winws-dpi-shield / winws2 across Session-0 boundaries
+    // via 3 independent signals: Toolhelp32 process scan, fresh legacy telemetry (<=300s), and active ByeDPI loopback port.
     let running = query_running_engines();
     let external_kernel_active = running["winws2.exe"].as_array().is_some_and(|a| !a.is_empty())
         || running["winws.exe"].as_array().is_some_and(|a| !a.is_empty());
-    let external_byedpi_active = running["ciadpi.exe"].as_array().is_some_and(|a| !a.is_empty());
-    let legacy_present = read_legacy_winws_status(&cfg).is_some();
-    let external_active = external_kernel_active || (external_byedpi_active && legacy_present);
+    let external_byedpi_active = running["ciadpi.exe"].as_array().is_some_and(|a| !a.is_empty())
+        || (cfg.byedpi.enabled && is_local_port_listening(&cfg.byedpi.listen_host, cfg.byedpi.listen_port));
+    let legacy_fresh = legacy_winws_fresh_engine(&cfg, 300).is_some();
+    let external_active = external_kernel_active || legacy_fresh || external_byedpi_active;
 
     // Auto-start daemon only when explicitly requested OR when no external engine is already guarding the host
     let has_real_canary = cfg

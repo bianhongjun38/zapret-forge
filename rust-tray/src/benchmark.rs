@@ -374,6 +374,23 @@ pub fn read_legacy_winws_status(cfg: &ForgeConfig) -> Option<Value> {
     serde_json::from_str(txt.trim_start_matches('\u{feff}')).ok()
 }
 
+/// Returns the active legacy engine name (e.g. "winws2" or "winws") if the external
+/// winws-dpi-shield status file was updated within `max_age_sec` seconds.
+pub fn legacy_winws_fresh_engine(cfg: &ForgeConfig, max_age_sec: u64) -> Option<String> {
+    let raw = cfg.legacy_winws.status_file.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mtime = std::fs::metadata(raw).ok()?.modified().ok()?;
+    let age = mtime.elapsed().ok()?.as_secs();
+    if age > max_age_sec {
+        return None;
+    }
+    let val = read_legacy_winws_status(cfg)?;
+    let eng = val["engine"].as_str().unwrap_or("winws2").trim().to_ascii_lowercase();
+    Some(if eng.is_empty() { "winws2".to_string() } else { eng })
+}
+
 pub async fn run_full_selfcheck(
     cfg: &ForgeConfig,
     root: &Path,

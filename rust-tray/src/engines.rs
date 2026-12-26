@@ -188,6 +188,22 @@ pub fn query_running_engines() -> Value {
     json!(found)
 }
 
+pub fn is_local_port_listening(host: &str, port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let ip: std::net::IpAddr = match host.trim() {
+        "" | "localhost" | "127.0.0.1" => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        "::1" => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        other => match other.parse() {
+            Ok(addr) if addr.is_loopback() => addr,
+            _ => return false,
+        },
+    };
+    let sa = std::net::SocketAddr::new(ip, port);
+    std::net::TcpStream::connect_timeout(&sa, Duration::from_millis(150)).is_ok()
+}
+
 pub struct EngineSupervisor {
     pub cfg: ForgeConfig,
     pub root: PathBuf,

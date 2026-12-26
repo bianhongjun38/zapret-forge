@@ -7,9 +7,9 @@
 
 mod routes;
 
-use crate::benchmark::read_legacy_winws_status;
+use crate::benchmark::{legacy_winws_fresh_engine, read_legacy_winws_status};
 use crate::config::{is_loopback_host, list_snapshots, load_config, resolve_path, ForgeConfig};
-use crate::engines::{detect_available_engines, is_windows_admin, query_running_engines};
+use crate::engines::{detect_available_engines, is_local_port_listening, is_windows_admin, query_running_engines};
 use crate::privacy::{redact_secrets_text, sanitize_json};
 use crate::probes::detect_physical_source_ip;
 use crate::strategies::{compile_winws2_args, Winws2CompileOpts};
@@ -115,6 +115,23 @@ impl AppState {
             })
             .unwrap_or_default();
 
+        let mut running_procs = query_running_engines();
+        if let Some(leg_eng) = legacy_winws_fresh_engine(&cfg, 300) {
+            let key = if leg_eng == "winws" { "winws.exe" } else { "winws2.exe" };
+            if running_procs[key].as_array().is_some_and(|a| a.is_empty()) {
+                running_procs[key] = json!([{"pid": "SYSTEM(联动)", "mem": "winws-dpi-shield"}]);
+            }
+        }
+        if cfg.byedpi.enabled
+            && running_procs["ciadpi.exe"].as_array().is_some_and(|a| a.is_empty())
+            && is_local_port_listening(&cfg.byedpi.listen_host, cfg.byedpi.listen_port)
+        {
+            running_procs["ciadpi.exe"] = json!([{
+                "pid": format!("SYSTEM:{}", cfg.byedpi.listen_port),
+                "mem": "listening"
+            }]);
+        }
+
         let dstat = self.daemon.snapshot();
         let data = json!({
             "version": env!("CARGO_PKG_VERSION"),
@@ -127,7 +144,7 @@ impl AppState {
             "config_path": self.config_path.to_string_lossy(),
             "config": cfg,
             "engines_available": detect_available_engines(&cfg, &root),
-            "running_processes": query_running_engines(),
+            "running_processes": running_procs,
             "telemetry": telemetry,
             "legacy_winws": read_legacy_winws_status(&cfg),
             "boundary": boundary,
