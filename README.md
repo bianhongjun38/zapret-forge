@@ -109,11 +109,17 @@ python forge.py bench --mode winws2 --target 1.1.1.1:443:tls:cloudflare.com --sa
 
 ---
 
-## 安全模型
+## 安全与隐私模型
 
-- **Web 控制台仅绑定 `127.0.0.1`**，禁止非回环监听。
-- 严格遵循现代 Web 安全头：每次请求独立生成的加密随机 CSP Nonce、`require-trusted-types-for 'script'`、`X-Frame-Options: DENY`、`COOP/CORP: same-origin`、无任何 `innerHTML`/`eval`，所有写操作强制校验 `Sec-Fetch-Site` + `X-Forge-Token` CSRF 令牌。
-- Windows 服务安装脚本仅针对二进制与驱动施加 Defender 排除，并采用 **父目录 `(OI)(CI)` + 子项 `/reset`** 安全 ACL 模式，根除空 DACL 导致 `winws2.exe` 启动崩溃的问题。
+- **零泄露隐私防护 (`zapret_forge/privacy.py`)**：
+  - Web 控制台默认开启 **隐私打码开关**（自动脱敏 VPS/校园网 IP、自定义 SNI 域名、本机用户名路径与证书指纹），支持一键导出 100% 脱敏诊断包（`forge.py export-sanitized`）及 Git 提交前自动防泄露审计（`forge.py privacy-audit --install-hook`）。
+  - 所有节点导入与旧配置迁移生成的真实 IPSet 与进程名单均写入 `.gitignore` 忽略的 `state/lists/`，绝不污染受 Git 跟踪的 `config/lists/` 模板。
+- **Web 控制台与本地代理纵深防御**：
+  - Web 控制台、ByeDPI、CRLF 桥接与 SpoofDPI **强制仅绑定回环地址（`127.0.0.1` / `::1`）**，杜绝校园网局域网暴露。
+  - 强制校验 `Host` 白名单（防御 DNS Rebinding）、`Origin` + `Sec-Fetch-Site` Fetch Metadata 隔离 + `X-Forge-Token` 常量时间 CSRF 校验；启用逐请求随机 CSP Nonce、`require-trusted-types-for 'script'`、`form-action 'none'`、`X-Frame-Options: DENY`、`COOP/CORP: same-origin` 与全链路参数防注入校验。
+- **长期稳定运行与 SSD 低写入优化**：
+  - Watchdog 遥测状态未变化时自动节流落盘（默认 180 秒一次，较逐轮落盘减少约 86% 磁盘写入），异常状态变化仍立即落盘；配合 PID+TID 并发安全原子写、配置文件 mtime 缓存与崩溃指数退避。
+  - Windows 服务安装脚本仅针对二进制与驱动施加 Defender 排除，并采用 **父目录 `(OI)(CI)` + 子项 `/reset`** 安全 ACL 模式同步锁定二进制目录与私有 `config/forge.json`、`state/`、`logs/`，根除空 DACL 崩溃风险。
 
 ## License
 

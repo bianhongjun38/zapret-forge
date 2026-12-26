@@ -319,8 +319,12 @@ class EngineSupervisor:
         if not self.stderr_path.exists():
             return ""
         try:
-            data = self.stderr_path.read_bytes()
-            return data[-limit:].decode("utf-8", errors="replace").strip()
+            size = self.stderr_path.stat().st_size
+            with self.stderr_path.open("rb") as f:
+                if size > limit:
+                    f.seek(size - limit)
+                data = f.read(limit)
+            return data.decode("utf-8", errors="replace").strip()
         except OSError:
             return ""
 
@@ -330,9 +334,15 @@ class EngineSupervisor:
             return []
         new_events: list[dict[str, Any]] = []
         try:
+            size = self.stderr_path.stat().st_size
+            if size < self._stderr_offset:
+                self._stderr_offset = 0
+            # Bound single poll read to 64KB to prevent memory spikes during kernel log storms
+            if size - self._stderr_offset > 65536:
+                self._stderr_offset = size - 65536
             with self.stderr_path.open("rb") as f:
                 f.seek(self._stderr_offset)
-                chunk = f.read()
+                chunk = f.read(65536)
                 self._stderr_offset = f.tell()
             for line in chunk.decode("utf-8", errors="replace").splitlines():
                 m = FORGE_ROTATE_RE.search(line)

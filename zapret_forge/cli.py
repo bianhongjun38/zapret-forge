@@ -33,6 +33,7 @@ from .integrate import (
 )
 from .nodes import apply_extracted_nodes, extract_nodes_from_text
 from .phase_monitor import probe_dpi_phase
+from .privacy import audit_repo_privacy, install_git_precommit_hook, sanitize_data
 from .probes import detect_physical_source_ip, probe_canary
 from .server import serve_forever
 from .strategies import (
@@ -151,6 +152,13 @@ def main(argv: list[str] | None = None) -> int:
     p_ph.add_argument("target", help="host:port[:tls|http|tcp[:sni]]")
     p_ph.add_argument("--rounds", type=int, default=1)
     p_ph.add_argument("--interval", type=int, default=10)
+
+    p_pa = sub.add_parser("privacy-audit", help="Scan tracked/staged Git files for IP, secret, path, or mojibake leaks")
+    p_pa.add_argument("--staged", action="store_true", help="Only scan staged Git files (for pre-commit hook)")
+    p_pa.add_argument("--install-hook", action="store_true", help="Install local .git/hooks/pre-commit privacy guard")
+
+    p_ex = sub.add_parser("export-sanitized", help="Export a 100% IP/secret-redacted diagnostic JSON bundle")
+    p_ex.add_argument("--out", type=Path, default=None, help="Output file path (prints JSON to stdout if omitted)")
 
     args = parser.parse_args(argv)
     cfg, root = load_config(args.config)
@@ -321,6 +329,26 @@ def main(argv: list[str] | None = None) -> int:
         ciadpi = resolve_path(root, cfg["paths"]["ciadpi_exe"])
         rep = probe_dpi_phase(ciadpi, _parse_cli_target(args.target), rounds=args.rounds, interval_sec=args.interval)
         print(json.dumps(rep, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "privacy-audit":
+        if args.install_hook:
+            hook = install_git_precommit_hook(root)
+            print(f"Installed Git pre-commit privacy guard at: {hook}")
+        rep = audit_repo_privacy(root, staged_only=args.staged)
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+        return 0 if rep["ok"] else 1
+
+    if args.cmd == "export-sanitized":
+        from .server import ForgeStateHub
+
+        hub = ForgeStateHub(args.config)
+        bundle = sanitize_data(hub.get_overview(privacy=True), root=root)
+        if args.out:
+            atomic_write_json(args.out, bundle)
+            print(f"Saved sanitized diagnostic bundle to: {args.out}")
+        else:
+            print(json.dumps(bundle, indent=2, ensure_ascii=False))
         return 0
 
     return 0

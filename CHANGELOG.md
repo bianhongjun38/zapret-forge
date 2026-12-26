@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.2.0 (2026-12-26)
+
+### Security, Privacy & Long-Term Stability Hardening
+- **Zero-Leak Privacy Engine (`zapret_forge/privacy.py`)**:
+  - Added automatic IPv4 masking (`a.b.*.*`), custom domain/SNI masking, Windows user-path scrubbing, and share-link/KV credential redaction (`vless://`, `trojan://`, `ss://`, `uuid`, `password`, `pbk`, `cert_sha256`).
+  - Added **Privacy Shield Switch (`隐私打码: 开/关`, enabled by default)** in the Web Console topbar so taking screenshots never exposes personal VPS or campus LAN IPs, plus 1-click **Export Sanitized Diagnostics** (`/api/export/sanitized` & `forge.py export-sanitized`) and **Repo Leak Audit** (`forge.py privacy-audit --install-hook` with automated `.git/hooks/pre-commit` blocking).
+  - Relocated all imported/migrated live IPSets and `--applist` outputs exclusively to gitignored `state/lists/` (never overwriting tracked `config/lists/` templates).
+- **Web Server & Config Injection Hardening (`server.py`, `config.py`, `benchmark.py`, `probes.py`, `nodes.py`)**:
+  - Added strict `Host`-header allowlist (DNS Rebinding defense), `Origin` verification, Fetch Metadata (`Sec-Fetch-Site`) isolation on `/api/*` GETs, `form-action 'none'` CSP, `daemon_threads = True`, and 15s socket timeouts.
+  - Hardened `validate_config()` to enforce loopback-only binding on ByeDPI / CRLF Bridge / SpoofDPI / Web UI (preventing campus LAN proxy exposure), workspace-confined relative paths (blocking `..` traversal), strict port/range/process-name regexes, IPv4 validation in WinDivert `--wf-raw-filter`, and CRLF HTTP header-injection guards.
+  - Updated AliDNS DoH resolver in `nodes.py` to bypass system proxy (`ProxyHandler({})`) and use a neutral `User-Agent` (zero tool fingerprinting).
+  - Hardened `scripts/install-service.ps1` to also lock private `config/forge.json`, `state/`, and `logs/` NTFS ACLs to `SYSTEM` + `Administrators` + current user only.
+- **Long-Term Stability & SSD Wear Reduction (`watchdog.py`, `config.py`, `crlf_bridge.py`, `engines.py`)**:
+  - Added SSD-friendly telemetry flush throttling (`telemetry_flush_sec=180`, cutting idle Watchdog disk writes by ~86% while still flushing immediately on any state change), mtime-cached safe config hot-reload (preserving last-known-good config on transient edit errors), and exponential crash-loop restart backoff.
+  - Upgraded `atomic_write_json()` with PID+TID temp filenames and Windows `PermissionError` retry backoff to eliminate concurrent write races.
+  - Upgraded `crlf_bridge.py` with dynamic physical NIC `src_ip` auto-refresh (survives Wi-Fi ↔ 5G switches without restart), `asyncio.Semaphore(256)` concurrency cap, loopback-only bind check, and clean `wait_closed()`.
+  - Bounded `engines.py` stderr polling reads to 64 KB chunks so kernel log storms cannot spike RAM.
+
 ## v1.1.0 (2026-12-26)
 
 ### Deep Integration with `winws-dpi-shield` & Code Audit Hardening

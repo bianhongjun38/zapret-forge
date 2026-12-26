@@ -33,6 +33,7 @@ from .boundary import run_boundary_probe
 from .config import atomic_write_json, load_config, resolve_path
 from .crlf_bridge import run_bridge_server
 from .engines import EngineSupervisor, detect_available_engines
+from .privacy import redact_secrets_text
 from .probes import detect_physical_source_ip, probe_canary, probe_socks5
 from .strategies import compile_winws2_args
 
@@ -64,11 +65,23 @@ class ForgeWatchdog:
         self._last_rotate_ts = 0.0
         self._last_src_ip: str | None = None
         self._compiled_sig: str = ""
+        self._config_mtime_ns: int = self._stat_config_mtime()
+        self._last_telemetry_sig: str = ""
+        self._last_telemetry_write_ts: float = 0.0
+        self._primary_crash_streak: int = 0
+        self._next_restart_allowed_ts: float = 0.0
         self._bridge_thread: threading.Thread | None = None
         self._started_at = datetime.datetime.now().isoformat(timespec="seconds")
 
+    def _stat_config_mtime(self) -> int:
+        try:
+            return self.config_path.stat().st_mtime_ns
+        except OSError:
+            return 0
+
     def log(self, msg: str) -> None:
-        line = f"[{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
+        safe_msg = redact_secrets_text(msg)
+        line = f"[{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {safe_msg}"
         print(line, flush=True)
         try:
             if self.log_file.exists() and self.log_file.stat().st_size > MAX_LOG_BYTES:
@@ -169,7 +182,29 @@ class ForgeWatchdog:
             "byedpi": byedpi_res,
         }
 
-    def _write_telemetry(self, probe_summary: dict[str, Any], state: str, note: str = "") -> None:
+    def _write_telemetry(self, probe_summary: dict[str, Any], state: str, note: str = "", *, force: bool = False) -> None:
+        # SSD wear guard: skip redundant full JSON rewrites when state is unchanged & HEALTHY
+        canary_sig = tuple((c.get("id"), bool(c.get("ok")), c.get("state")) for c in probe_summary.get("canaries", []))
+        state_sig = repr(
+            (
+                state,
+                note,
+                self.supervisor.primary_engine,
+                self.supervisor.is_primary_alive(),
+                self._active_override or self.cfg.get("active_strategy", ""),
+                self._macro_rotations,
+                self._dpi_fail_streak,
+                self._syn_cooldown,
+                probe_summary.get("physical_source_ip"),
+                canary_sig,
+                len(self.supervisor.rotation_events),
+            )
+        )
+        flush_sec = max(30, int(self.cfg.get("watchdog", {}).get("telemetry_flush_sec", 180)))
+        now = time.monotonic()
+        if not force and state == "HEALTHY" and state_sig == self._last_telemetry_sig and (now - self._last_telemetry_write_ts) < flush_sec:
+            return
+
         payload = {
             "updated_at": datetime.datetime.now().isoformat(timespec="seconds"),
             "started_at": self._started_at,
@@ -186,9 +221,11 @@ class ForgeWatchdog:
             "probes": probe_summary,
             "kernel_rotations": self.supervisor.rotation_events[-20:],
             "engines_available": detect_available_engines(self.cfg, self.root),
-            "stderr_tail": self.supervisor.read_stderr_tail(250),
+            "stderr_tail": redact_secrets_text(self.supervisor.read_stderr_tail(250)),
         }
         atomic_write_json(self.telemetry_path, payload)
+        self._last_telemetry_sig = state_sig
+        self._last_telemetry_write_ts = now
 
     def run_forever(self) -> None:
         """Main self-healing loop with anti-poisoning state machine & config hot-reload."""
@@ -222,16 +259,23 @@ class ForgeWatchdog:
             fallbacks: list[str] = list(self.cfg.get("fallback_strategies", []))
 
             try:
-                # 1. Hot-reload config & detect compiled-strategy changes from Web UI / CLI
-                self.cfg, self.root = load_config(self.config_path)
-                self.supervisor.cfg = self.cfg
-                new_sig = self._compute_config_sig()
-                if new_sig and self._compiled_sig and new_sig != self._compiled_sig:
-                    self.log("Config change detected on disk; hot-reloading primary engine...")
-                    self._active_override = None
-                    eng, ok, msg = self.supervisor.start_primary()
-                    self._compiled_sig = self._compute_config_sig()
-                    self.log(f"Hot-reload result: engine={eng} ok={ok} ({msg})")
+                # 1. Mtime-guarded hot-reload (zero disk reads when unchanged; preserves last-known-good on transient parse error)
+                cur_mtime = self._stat_config_mtime()
+                if cur_mtime and cur_mtime != self._config_mtime_ns:
+                    try:
+                        reloaded_cfg, reloaded_root = load_config(self.config_path)
+                        self.cfg, self.root = reloaded_cfg, reloaded_root
+                        self.supervisor.cfg = self.cfg
+                        self._config_mtime_ns = cur_mtime
+                        new_sig = self._compute_config_sig()
+                        if new_sig and self._compiled_sig and new_sig != self._compiled_sig:
+                            self.log("Config change detected on disk; hot-reloading primary engine...")
+                            self._active_override = None
+                            eng, ok, msg = self.supervisor.start_primary()
+                            self._compiled_sig = self._compute_config_sig()
+                            self.log(f"Hot-reload result: engine={eng} ok={ok} ({msg})")
+                    except Exception as reload_exc:
+                        self.log(f"Ignored transient config reload error (keeping last-known-good): {reload_exc}")
 
                 self._maybe_start_crlf_bridge()
 
@@ -249,7 +293,7 @@ class ForgeWatchdog:
                     and self._last_src_ip
                     and cur_ip != self._last_src_ip
                 ):
-                    self.log(f"Network switch detected ({self._last_src_ip} -> {cur_ip}); running 6-dim boundary re-probe...")
+                    self.log("Physical network interface IP changed; running 6-dim boundary re-probe...")
                     rep = run_boundary_probe()
                     atomic_write_json(self.boundary_path, rep)
                     self.log(
@@ -257,11 +301,22 @@ class ForgeWatchdog:
                     )
                 self._last_src_ip = cur_ip
 
-                # 4. Ensure primary engine & ByeDPI are alive
+                # 4. Ensure primary engine & ByeDPI are alive (with crash-loop exponential backoff)
                 if not self.supervisor.is_primary_alive():
-                    self.log("Primary engine died unexpectedly; restarting...")
-                    eng, ok, msg = self.supervisor.start_primary(override_strategy_id=self._active_override)
-                    self.log(f"Restart result: engine={eng} ok={ok} ({msg})")
+                    now_mono = time.monotonic()
+                    if now_mono >= self._next_restart_allowed_ts:
+                        self._primary_crash_streak += 1
+                        backoff = min(120, 5 * (2 ** min(4, self._primary_crash_streak - 1)))
+                        self._next_restart_allowed_ts = now_mono + backoff
+                        self.log(f"Primary engine died unexpectedly (streak={self._primary_crash_streak}); restarting (next backoff={backoff}s)...")
+                        eng, ok, msg = self.supervisor.start_primary(override_strategy_id=self._active_override)
+                        self.log(f"Restart result: engine={eng} ok={ok} ({msg})")
+                        if ok:
+                            self._primary_crash_streak = 0
+                            self._next_restart_allowed_ts = 0.0
+                else:
+                    self._primary_crash_streak = 0
+                    self._next_restart_allowed_ts = 0.0
                 if self.cfg.get("byedpi", {}).get("enabled", True):
                     if self.supervisor.byedpi_proc is None or self.supervisor.byedpi_proc.poll() is not None:
                         b_ok, b_msg = self.supervisor.start_byedpi()

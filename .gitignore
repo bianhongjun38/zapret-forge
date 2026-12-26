@@ -1,9 +1,14 @@
 # Runtime state, logs, and user-specific configs (never commit personal IPs or secrets!)
 config/forge.json
+config/*.local.*
 config/lists/applist.txt
 config/lists/*.local.txt
 logs/
 state/
+*.key
+*.pem
+*.pfx
+*.bak
 __pycache__/
 *.py[cod]
 .pytest_cache/

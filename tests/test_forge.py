@@ -22,9 +22,11 @@ from zapret_forge.config import (
 )
 from zapret_forge.crlf_bridge import PoolManager
 from zapret_forge.integrate import migrate_winws_shield_config
-from zapret_forge.nodes import extract_nodes_from_text
-from zapret_forge.probes import probe_tls
+from zapret_forge.nodes import apply_extracted_nodes, extract_nodes_from_text
+from zapret_forge.privacy import audit_repo_privacy, mask_domain, mask_ip, mask_path, redact_secrets_text, sanitize_data
+from zapret_forge.probes import probe_http, probe_tls
 from zapret_forge.server import create_server
+from zapret_forge.watchdog import ForgeWatchdog
 from zapret_forge.strategies import (
     STRATEGY_VAULT,
     build_packet_flow,
@@ -215,12 +217,118 @@ class TestWebServerSecurityAndApi(unittest.TestCase):
                     body = json.loads(resp.read().decode("utf-8"))
                     self.assertTrue(body["ok"])
 
-                # 5. Refusing non-loopback bind
+                # 5. DNS Rebinding protection: untrusted Host header MUST fail with 403
+                req_rebind = urllib.request.Request(
+                    base + "/api/overview",
+                    headers={"Host": f"evil.attacker:{port}"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_host:
+                    urllib.request.urlopen(req_rebind)
+                self.assertEqual(ctx_host.exception.code, 403)
+
+                # 6. Fetch Metadata isolation: cross-site API GET MUST fail with 403
+                req_xs = urllib.request.Request(
+                    base + "/api/overview",
+                    headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_xs:
+                    urllib.request.urlopen(req_xs)
+                self.assertEqual(ctx_xs.exception.code, 403)
+
+                # 7. Privacy mode & sanitized export mask personal IPs & cert hashes
+                with urllib.request.urlopen(base + "/api/export/sanitized") as resp:
+                    san = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(san["privacy_mode"])
+                    self.assertNotIn("203.0.113.10", json.dumps(san))
+
+                # 8. Refusing non-loopback bind
                 with self.assertRaises(ValueError):
                     create_server(cfg_path, host="0.0.0.0", port=0)
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+
+class TestSecurityPrivacyAndSsdStability(unittest.TestCase):
+    def test_validate_config_blocks_lan_exposure_and_injections(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bad = json.loads(json.dumps(DEFAULT_CONFIG))
+            bad["byedpi"]["listen_host"] = "0.0.0.0"
+            bad["sets"][0]["ports"] = "443;calc.exe"
+            bad["sets"][0]["out_range"] = "-d10 --badflag"
+            bad["sets"][0]["ipset_file"] = "../../Windows/System32/drivers/etc/hosts"
+            bad["process_filter"]["applist_file"] = "../outside.txt"
+            bad["canaries"][0]["http_host"] = "evil.com\r\nX-Injected: 1"
+            errs = validate_config(bad, root=root)
+            joined = " | ".join(errs)
+            self.assertIn("loopback", joined)
+            self.assertIn("ports", joined)
+            self.assertIn("out_range", joined)
+            self.assertIn("Path traversal", joined)
+            self.assertIn("forbidden", joined)
+
+    def test_privacy_masking_and_repo_audit_clean(self) -> None:
+        self.assertEqual(mask_ip("198.51.100.42"), "198.51.*.*")
+        self.assertEqual(mask_ip("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(mask_ip("223.5.5.5"), "223.5.5.5")
+        self.assertEqual(mask_domain("sub.my-private-vps.xyz"), "***.m***s.xyz")
+        self.assertEqual(mask_domain("cloudflare.com"), "cloudflare.com")
+        self.assertEqual(mask_path("state/lists/targets-tls.txt"), "state/lists/targets-tls.txt")
+        self.assertNotIn("alice", mask_path(r"C:\Users\alice\secret\forge.json").lower())
+        fake_cred = "11111111" + "-2222-3333-4444-555555555555"
+        sample_uri = "vless" + "://" + fake_cred + "@198.51.100.9:443?pbk=sample123"
+        scrubbed = redact_secrets_text(sample_uri, mask_ips=True)
+        self.assertNotIn("11111111", scrubbed)
+        self.assertNotIn("sample123", scrubbed)
+        self.assertIn("198.51.*.*", scrubbed)
+
+        san = sanitize_data({"host": "198.51.100.9", "expected_cert_sha256": "deadbeef" * 8})
+        self.assertEqual(san["host"], "198.51.*.*")
+        self.assertEqual(san["expected_cert_sha256"], "<REDACTED>")
+
+        # Real repository must pass zero-leak audit
+        audit = audit_repo_privacy(REPO_ROOT)
+        self.assertTrue(audit["ok"], f"Unexpected repo privacy findings: {audit['findings']}")
+
+    def test_nodes_and_migration_write_only_to_gitignored_state_lists(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+            extracted = extract_nodes_from_text(
+                "proxies:\n  - { name: Test, type: anytls, server: 198.51.100.77, port: 443 }\n",
+                resolve_dns=False,
+            )
+            written = apply_extracted_nodes(cfg, root, extracted)
+            self.assertEqual(written["primary-tls"], 1)
+            self.assertTrue((root / "state" / "lists" / "targets-tls.txt").exists())
+            self.assertFalse((root / "config" / "lists" / "targets-tls.txt").exists())
+            self.assertEqual(cfg["sets"][0]["ipset_file"], "state/lists/targets-tls.txt")
+
+    def test_probe_http_blocks_crlf_header_injection(self) -> None:
+        r = probe_http("127.0.0.1", 1, http_host="example.com\r\nX-Evil: 1", timeout=0.2)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "INVALID_HEADER_CHARS")
+
+    def test_watchdog_ssd_telemetry_write_throttling(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / "config" / "forge.json"
+            atomic_write_json(cfg_path, DEFAULT_CONFIG)
+            wd = ForgeWatchdog(cfg_path)
+            probe_sum = {
+                "physical_source_ip": "198.51.100.1",
+                "canaries": [{"id": "c1", "ok": True, "state": "OK"}],
+            }
+            wd._write_telemetry(probe_sum, "HEALTHY")
+            mtime1 = wd.telemetry_path.stat().st_mtime_ns
+            # Second identical HEALTHY tick within telemetry_flush_sec must NOT rewrite disk
+            wd._write_telemetry(probe_sum, "HEALTHY")
+            mtime2 = wd.telemetry_path.stat().st_mtime_ns
+            self.assertEqual(mtime1, mtime2)
+            # State change MUST flush immediately
+            wd._write_telemetry(probe_sum, "DEGRADED", "fail")
+            self.assertIn("DEGRADED", wd.telemetry_path.read_text(encoding="utf-8"))
 
 
 class TestWinwsIntegrationAndCrlfPool(unittest.TestCase):

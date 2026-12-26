@@ -16,6 +16,7 @@
     selectedPacketSeq: null,
     lastBenchChain: [],
     themeMode: "system",
+    privacyMode: true,
     navButtons: new Map(),
   };
 
@@ -715,7 +716,8 @@
 
   async function refreshAll() {
     try {
-      const [ov, stratData] = await Promise.all([apiGet("/api/overview"), apiGet("/api/strategies")]);
+      const q = state.privacyMode ? "?privacy=1" : "";
+      const [ov, stratData] = await Promise.all([apiGet(`/api/overview${q}`), apiGet("/api/strategies")]);
       state.overview = ov;
       state.strategies = stratData.strategies || [];
       renderOverview(ov);
@@ -731,6 +733,55 @@
 
   function wireActions() {
     document.getElementById("btn-refresh").addEventListener("click", refreshAll);
+
+    const privChk = document.getElementById("chk-privacy");
+    if (privChk) {
+      if (!("switch" in HTMLInputElement.prototype)) {
+        privChk.setAttribute("role", "switch");
+      }
+      const syncPrivLabel = () => {
+        privChk.setAttribute("aria-checked", privChk.checked ? "true" : "false");
+        const lbl = document.getElementById("privacy-label");
+        if (lbl) lbl.textContent = privChk.checked ? "隐私打码: 开" : "隐私打码: 关";
+      };
+      privChk.checked = state.privacyMode;
+      syncPrivLabel();
+      privChk.addEventListener("change", async () => {
+        state.privacyMode = privChk.checked;
+        syncPrivLabel();
+        await refreshAll();
+        showToast(state.privacyMode ? "已开启隐私打码（IP/域名/本地路径自动脱敏）" : "已显示完整本地配置与真实 IP");
+      });
+    }
+
+    const auditBtn = document.getElementById("btn-privacy-audit");
+    if (auditBtn) {
+      auditBtn.addEventListener("click", async () => {
+        try {
+          const rep = await apiGet("/api/privacy/audit");
+          if (rep.ok) showToast(`仓库泄露审计 PASS：已扫描 ${rep.files_scanned} 个跟踪文件，0 泄露！`);
+          else showToast(`警告：发现 ${rep.finding_count} 处潜在隐私/IP 泄露，请运行 forge.py privacy-audit 查看`);
+        } catch (e) { showToast(`审计失败: ${e.message}`); }
+      });
+    }
+
+    const exportBtn = document.getElementById("btn-export-sanitized");
+    if (exportBtn) {
+      exportBtn.addEventListener("click", async () => {
+        try {
+          const res = await fetch("/api/export/sanitized", { credentials: "same-origin" });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "zapret-forge-diagnostics-sanitized.json";
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 2000);
+          showToast("已导出 100% 脱敏诊断包（不含真实 IP、域名或凭据）");
+        } catch (e) { showToast(`导出失败: ${e.message}`); }
+      });
+    }
 
     const scBtn = document.getElementById("btn-run-selfcheck");
     if (scBtn) {

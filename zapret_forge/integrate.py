@@ -138,9 +138,9 @@ def migrate_winws_shield_config(
     cfg["byedpi"]["listen_host"] = str(bcfg.get("listen_host", "127.0.0.1"))
     cfg["byedpi"]["listen_port"] = int(bcfg.get("listen_port", 13100))
 
-    # Update primary-tls ports & write IPSet file
+    # Write migrated IPSet into gitignored `state/lists/` (never touch tracked config/lists/ templates!)
     root = target_forge_json.resolve().parent.parent
-    lists_dir = root / "config" / "lists"
+    lists_dir = root / "state" / "lists"
     lists_dir.mkdir(parents=True, exist_ok=True)
 
     extra_raw = raw.get("extra_ipset") or {}
@@ -156,13 +156,17 @@ def migrate_winws_shield_config(
 
     if tls_ips:
         (lists_dir / "targets-tls.txt").write_text(
-            "# Migrated from winws-dpi-shield\n" + "\n".join(sorted(tls_ips)) + "\n",
+            "# Migrated from winws-dpi-shield (gitignored)\n" + "\n".join(sorted(tls_ips)) + "\n",
             encoding="utf-8",
+            newline="\n",
         )
     for s in cfg["sets"]:
-        if s["id"] == "primary-tls" and tls_ports:
-            existing = {int(p) for p in s["ports"].split(",") if p.strip().isdigit()}
-            s["ports"] = ",".join(str(p) for p in sorted(existing | tls_ports))
+        if s["id"] == "primary-tls":
+            if tls_ips:
+                s["ipset_file"] = "state/lists/targets-tls.txt"
+            if tls_ports:
+                existing = {int(p) for p in s["ports"].split(",") if p.strip().isdigit()}
+                s["ports"] = ",".join(str(p) for p in sorted(existing | tls_ports))
 
     if cf_pool_src and cf_pool_src.exists():
         dst_pool = resolve_path(root, cfg["cf_pool"]["pool_file"])
@@ -209,7 +213,7 @@ def run_full_selfcheck(
     checks: list[dict[str, Any]] = []
 
     # Stage 1: Config validation & ACL binary readiness
-    cfg_errs = validate_config(cfg)
+    cfg_errs = validate_config(cfg, root=root)
     engines = detect_available_engines(cfg, root)
     forge_lua_ok = (
         is_readable_file(resolve_path(root, cfg["paths"]["forge_lua_dir"]) / "forge-allproto.lua")

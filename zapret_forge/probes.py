@@ -171,6 +171,9 @@ def probe_http(
     t0 = time.perf_counter()
     sock: socket.socket | None = None
     hdr_host = http_host or host
+    clean_path = path or "/"
+    if any(ch in hdr_host or ch in clean_path for ch in ("\r", "\n", "\x00")):
+        return {"ok": False, "state": "DPI_FAIL", "mode": "http", "rtt_ms": 0.0, "error": "INVALID_HEADER_CHARS"}
     try:
         try:
             sock = _connect_bound(host, port, timeout=timeout, src_ip=src_ip)
@@ -380,7 +383,11 @@ def probe_socks5(
                 return {"ok": True, "mode": "socks5+tls", "rtt_ms": rtt_ms, "error": ""}
         elif mode == "http":
             hdr = http_host or target_host
-            sock.sendall(f"HEAD / HTTP/1.1\r\nHost: {hdr}\r\nConnection: close\r\n\r\n".encode("ascii"))
+            if any(ch in hdr for ch in ("\r", "\n", "\x00")):
+                return {"ok": False, "mode": "socks5+http", "rtt_ms": 0.0, "error": "INVALID_HEADER_CHARS"}
+            sock.sendall(
+                f"GET / HTTP/1.1\r\nHost: {hdr}\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n".encode("ascii")
+            )
             raw = sock.recv(1024)
             rtt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             ok = raw.startswith(b"HTTP/")

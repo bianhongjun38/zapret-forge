@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import datetime
+import ipaddress
 import socket
 import statistics
 import subprocess
@@ -50,14 +51,18 @@ def _score_result(passed: int, total: int, rtts: list[float], stealth: int) -> f
 
 
 def _build_raw_filter(targets: list[dict[str, Any]]) -> str:
-    """Build WinDivert --wf-raw-filter targeting ONLY the exact benchmark IPs/ports."""
+    """Build WinDivert --wf-raw-filter targeting ONLY validated IPv4 addresses & ports."""
     clauses: list[str] = []
     for t in targets:
         host = str(t.get("host", "")).strip()
-        port = int(t.get("port", 443))
-        if not host:
+        try:
+            ip_obj = ipaddress.IPv4Address(host)
+            port = int(t.get("port", 443))
+        except (ValueError, TypeError):
             continue
-        clauses.append(f"(ip.DstAddr == {host} and tcp.DstPort == {port})")
+        if not (1 <= port <= 65535):
+            continue
+        clauses.append(f"(ip.DstAddr == {ip_obj} and tcp.DstPort == {port})")
     if not clauses:
         return "false"
     return "outbound and (" + " or ".join(clauses) + ")"
@@ -306,14 +311,20 @@ def benchmark_winws2_isolated(
                 }
             )
         finally:
-            if proc and proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=2)
-                except Exception:
+            if proc:
+                if proc.poll() is None:
                     try:
-                        proc.kill()
+                        proc.terminate()
+                        proc.wait(timeout=2)
                     except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                if proc.stderr:
+                    try:
+                        proc.stderr.close()
+                    except OSError:
                         pass
 
     rows.sort(key=lambda x: (x["score"], x["coverage_pct"], -(x["p50_ms"] or 9999.0)), reverse=True)

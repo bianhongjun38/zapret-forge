@@ -7,10 +7,18 @@ import datetime
 import json
 import os
 import re
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+PORT_SPEC_RE = re.compile(r"^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$")
+OUT_RANGE_RE = re.compile(r"^[+-]?[dns]\d+(?:[<>][dns]\d+)?$")
+PROC_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+UNSAFE_HEADER_RE = re.compile(r"[\r\n\x00\s]")
+UNSAFE_ARG_RE = re.compile(r"[\r\n\x00;&|`$]")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "schema_version": SCHEMA_VERSION,
@@ -54,7 +62,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "process_filter": {
         "enabled": False,
-        "applist_file": "config/lists/applist.txt",
+        "applist_file": "state/lists/applist.txt",
         "processes": [
             "verge-mihomo.exe",
             "mihomo.exe",
@@ -166,6 +174,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "watchdog": {
         "check_interval_sec": 25,
         "cooldown_check_interval_sec": 90,
+        "telemetry_flush_sec": 180,
         "fail_threshold": 2,
         "rotate_cooldown_sec": 30,
         "primary_retry_rounds": 20,
@@ -191,12 +200,49 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     return out
 
 
+def is_loopback_host(host: str) -> bool:
+    """Return True strictly for local loopback addresses."""
+    return str(host or "").strip().lower() in LOOPBACK_HOSTS
+
+
 def resolve_path(root_dir: str | Path, raw_path: str) -> Path:
     """Resolve relative config paths cleanly against project root."""
     p = Path(raw_path)
     if p.is_absolute():
         return p
     return (Path(root_dir) / p).resolve()
+
+
+def resolve_confined_path(root_dir: str | Path, raw_path: str) -> Path:
+    """Resolve a path that MUST stay strictly inside project root (blocks path traversal)."""
+    raw = str(raw_path or "").strip()
+    if not raw:
+        raise ValueError("Path cannot be empty")
+    p = Path(raw)
+    if p.is_absolute():
+        raise ValueError(f"Absolute path not permitted here: {raw!r}")
+    root_res = Path(root_dir).resolve()
+    resolved = (root_res / p).resolve()
+    if resolved != root_res and root_res not in resolved.parents:
+        raise ValueError(f"Path traversal blocked outside workspace: {raw!r}")
+    return resolved
+
+
+def _validate_port_spec(spec: str) -> bool:
+    s = str(spec or "").strip()
+    if not s or not PORT_SPEC_RE.match(s):
+        return False
+    for token in s.split(","):
+        if "-" in token:
+            a, b = token.split("-", 1)
+            pa, pb = int(a), int(b)
+            if not (1 <= pa <= 65535 and 1 <= pb <= 65535 and pa <= pb):
+                return False
+        else:
+            p = int(token)
+            if not (1 <= p <= 65535):
+                return False
+    return True
 
 
 def project_root_from_config(config_path: str | Path) -> Path:
@@ -230,14 +276,53 @@ def strip_meta(cfg: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
-def validate_config(cfg: dict[str, Any]) -> list[str]:
-    """Return list of validation errors (empty list == valid)."""
+def validate_config(cfg: dict[str, Any], root: Path | None = None) -> list[str]:
+    """Return list of validation errors (empty list == valid).
+
+    Enforces strict security invariants:
+    - All local proxy/bridge/UI listeners MUST bind strictly to loopback
+    - Port specs, out_range, process names, and CLI extra_args block flag/header injection
+    - Config file/list paths stay confined within repo root (no `..` traversal)
+    """
     errors: list[str] = []
     if cfg.get("engine") not in {"auto", "winws2", "winws", "byedpi"}:
         errors.append(f"Invalid engine: {cfg.get('engine')!r}")
     wf_prio = cfg.get("wf_priority", 1500)
     if not isinstance(wf_prio, int) or not (0 <= wf_prio <= 30000):
         errors.append("wf_priority must be an integer in [0, 30000]")
+
+    # Enforce loopback-only binding for all local listeners (never expose proxies to campus LAN!)
+    for section, host_key, port_key in (
+        ("byedpi", "listen_host", "listen_port"),
+        ("crlf_bridge", "listen_host", "listen_port"),
+        ("spoofdpi", "listen_host", "listen_port"),
+        ("web_ui", "host", "port"),
+    ):
+        sec = cfg.get(section) or {}
+        if isinstance(sec, dict):
+            h = str(sec.get(host_key, "127.0.0.1"))
+            if not is_loopback_host(h):
+                errors.append(f"{section}.{host_key} must be a loopback address (got {h!r})")
+            port = sec.get(port_key, 1)
+            if not isinstance(port, int) or not (1 <= port <= 65535):
+                errors.append(f"{section}.{port_key} must be an integer in [1, 65535]")
+            for arg in sec.get("extra_args", []) if isinstance(sec.get("extra_args"), list) else []:
+                if not isinstance(arg, str) or UNSAFE_ARG_RE.search(arg):
+                    errors.append(f"{section}.extra_args contains unsafe token: {arg!r}")
+
+    pf = cfg.get("process_filter") or {}
+    if isinstance(pf, dict):
+        applist = str(pf.get("applist_file", "")).strip()
+        if applist and root is not None:
+            try:
+                resolve_confined_path(root, applist)
+            except ValueError as exc:
+                errors.append(f"process_filter.applist_file: {exc}")
+        elif applist and (Path(applist).is_absolute() or ".." in Path(applist).parts):
+            errors.append(f"process_filter.applist_file must be a safe relative path: {applist!r}")
+        for pname in pf.get("processes", []) if isinstance(pf.get("processes"), list) else []:
+            if not isinstance(pname, str) or not PROC_NAME_RE.match(pname.strip()):
+                errors.append(f"process_filter.processes has invalid executable name: {pname!r}")
 
     sets = cfg.get("sets")
     if not isinstance(sets, list) or not sets:
@@ -257,6 +342,22 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
                 errors.append(f"Set {sid}: invalid transport {s.get('transport')!r}")
             if s.get("strategy_mode") not in {"circular", "single"}:
                 errors.append(f"Set {sid}: invalid strategy_mode {s.get('strategy_mode')!r}")
+            if not _validate_port_spec(str(s.get("ports", ""))):
+                errors.append(f"Set {sid}: invalid ports specification {s.get('ports')!r}")
+            out_range = str(s.get("out_range", "")).strip()
+            if out_range and not OUT_RANGE_RE.match(out_range):
+                errors.append(f"Set {sid}: invalid out_range {out_range!r}")
+            for pkey in ("ipset_file", "hostlist_file"):
+                raw_p = str(s.get(pkey, "")).strip()
+                if not raw_p:
+                    continue
+                if root is not None:
+                    try:
+                        resolve_confined_path(root, raw_p)
+                    except ValueError as exc:
+                        errors.append(f"Set {sid}.{pkey}: {exc}")
+                elif Path(raw_p).is_absolute() or ".." in Path(raw_p).parts:
+                    errors.append(f"Set {sid}.{pkey}: must be a safe relative path")
 
     canaries = cfg.get("canaries", [])
     if not isinstance(canaries, list):
@@ -268,18 +369,37 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
             port = c.get("port", 443)
             if not isinstance(port, int) or not (1 <= port <= 65535):
                 errors.append(f"Canary #{idx}: invalid port {port!r}")
+            for fkey in ("host", "sni", "http_host", "http_path"):
+                val = str(c.get(fkey, "") or "")
+                if val and UNSAFE_HEADER_RE.search(val):
+                    errors.append(f"Canary #{idx}.{fkey}: contains forbidden control/whitespace character")
 
     return errors
 
 
 def atomic_write_json(path: Path, data: Any) -> None:
-    """Write JSON atomically using temp file + os.replace."""
+    """Write JSON atomically using PID+TID temp file + retry-hardened os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8", newline="\n") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="\n") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.025 * (2**attempt))
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def snapshots_dir(cfg: dict[str, Any], root: Path) -> Path:
@@ -351,11 +471,11 @@ def save_config(
     snapshot_reason: str | None = "pre-update",
 ) -> dict[str, Any] | None:
     """Validate, snapshot previous version, and atomically save config."""
-    errors = validate_config(cfg)
-    if errors:
-        raise ValueError("Invalid configuration: " + "; ".join(errors))
     cp = Path(config_path).resolve()
     root = project_root_from_config(cp)
+    errors = validate_config(cfg, root=root)
+    if errors:
+        raise ValueError("Invalid configuration: " + "; ".join(errors))
     snap: dict[str, Any] | None = None
     if snapshot_reason and cp.exists():
         prev, _ = load_config(cp)
@@ -383,14 +503,21 @@ def rollback_snapshot(
 
 
 def ensure_applist_file(cfg: dict[str, Any], root: Path) -> Path | None:
-    """Materialize process filter applist file if process filtering is enabled."""
+    """Materialize process filter applist file inside workspace if enabled (SSD-friendly skip if unchanged)."""
     pf = cfg.get("process_filter", {})
     if not pf.get("enabled"):
         return None
-    procs = [str(x).strip() for x in pf.get("processes", []) if str(x).strip()]
+    procs = [str(x).strip() for x in pf.get("processes", []) if PROC_NAME_RE.match(str(x).strip())]
     if not procs:
         return None
-    target = resolve_path(root, pf.get("applist_file", "config/lists/applist.txt"))
+    target = resolve_confined_path(root, pf.get("applist_file", "state/lists/applist.txt"))
+    content = "\n".join(procs) + "\n"
+    if target.exists():
+        try:
+            if target.read_text(encoding="utf-8") == content:
+                return target
+        except OSError:
+            pass
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(procs) + "\n", encoding="utf-8")
+    target.write_text(content, encoding="utf-8", newline="\n")
     return target

@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .config import is_loopback_host
 from .probes import detect_physical_source_ip
 
 CF_PORTS = [8880, 2052, 2082, 2086, 2095]
@@ -29,6 +30,29 @@ COOLDOWN_SECONDS = 1800.0
 MAX_FAILS_BEFORE_COOLDOWN = 2
 RELOAD_INTERVAL = 60.0
 STICKY_SECONDS = 15.0
+MAX_CONCURRENT_CLIENTS = 256
+SRC_IP_TTL_SECONDS = 15.0
+
+
+class _SourceIpCache:
+    """Dynamically tracks active physical NIC IP so Wi-Fi <-> 5G switches never break binding."""
+
+    def __init__(self, enabled: bool = True):
+        self.enabled = enabled
+        self._ip: str | None = None
+        self._expires_at = 0.0
+
+    def get(self) -> str | None:
+        if not self.enabled:
+            return None
+        now = time.monotonic()
+        if now >= self._expires_at:
+            self._ip = detect_physical_source_ip()
+            self._expires_at = now + SRC_IP_TTL_SECONDS
+        return self._ip
+
+    def invalidate(self) -> None:
+        self._expires_at = 0.0
 
 
 class PoolManager:
@@ -186,8 +210,12 @@ async def handle_client(
     pool: PoolManager,
     *,
     src_ip: str | None = None,
+    src_ip_cache: _SourceIpCache | None = None,
+    semaphore: asyncio.Semaphore | None = None,
     verbose: bool = False,
 ) -> None:
+    if semaphore is not None:
+        await semaphore.acquire()
     _set_nodelay(local_writer)
     remote_reader: asyncio.StreamReader | None = None
     remote_writer: asyncio.StreamWriter | None = None
@@ -208,7 +236,8 @@ async def handle_client(
                 print(f"[crlf-bridge] empty IP pool ({pool.pool_path})", flush=True)
             return
 
-        local_addr = (src_ip, 0) if src_ip else None
+        active_src = src_ip_cache.get() if src_ip_cache is not None else src_ip
+        local_addr = (active_src, 0) if active_src else None
         last_err: Exception | None = None
         for ip, port in candidates:
             try:
@@ -218,6 +247,16 @@ async def handle_client(
                 )
                 chosen = (ip, port)
                 break
+            except OSError as exc:
+                # If network interface IP changed, invalidate cache and retry once on fresh NIC
+                if src_ip_cache is not None:
+                    src_ip_cache.invalidate()
+                    refreshed = src_ip_cache.get()
+                    local_addr = (refreshed, 0) if refreshed else None
+                last_err = exc
+                pool.mark_failure(ip, port)
+                remote_reader = None
+                remote_writer = None
             except Exception as exc:
                 last_err = exc
                 pool.mark_failure(ip, port)
@@ -259,8 +298,11 @@ async def handle_client(
             if w is not None:
                 try:
                     w.close()
+                    await asyncio.wait_for(w.wait_closed(), timeout=1.0)
                 except Exception:
                     pass
+        if semaphore is not None:
+            semaphore.release()
 
 
 async def run_bridge_server(
@@ -271,16 +313,19 @@ async def run_bridge_server(
     bind_physical: bool = True,
     verbose: bool = False,
 ) -> None:
+    if not is_loopback_host(host):
+        raise ValueError(f"Refusing to bind crlf-bridge to non-loopback host: {host!r}")
     pool = PoolManager(pool_path)
-    src_ip = detect_physical_source_ip() if bind_physical else None
+    src_cache = _SourceIpCache(enabled=bind_physical)
+    sem = asyncio.Semaphore(MAX_CONCURRENT_CLIENTS)
     server = await asyncio.start_server(
-        lambda r, w: handle_client(r, w, pool, src_ip=src_ip, verbose=verbose),
+        lambda r, w: handle_client(r, w, pool, src_ip_cache=src_cache, semaphore=sem, verbose=verbose),
         host,
         port,
         backlog=256,
     )
     print(
-        f"[zapret-forge] crlf-bridge listening on {host}:{port} (pool={len(pool.ips)} IPs, src_ip={src_ip})",
+        f"[zapret-forge] crlf-bridge listening on {host}:{port} (pool={len(pool.ips)} IPs, bind_physical={bind_physical})",
         flush=True,
     )
     async with server:

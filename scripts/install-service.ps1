@@ -96,8 +96,19 @@ foreach ($dirPath in @($Winws2Dir, $WinwsDir, $ByedpiDir, $SpoofDir, $LuaDir)) {
 }
 & icacls $ForgePy /inheritance:r /grant:r 'NT AUTHORITY\SYSTEM:F' 'BUILTIN\Administrators:F' "${curUser}:RX" | Out-Null
 
-New-Item -ItemType Directory -Force -Path (Join-Path $RepoRoot 'logs') | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $RepoRoot 'state') | Out-Null
+$LogsDir  = Join-Path $RepoRoot 'logs'
+$StateDir = Join-Path $RepoRoot 'state'
+New-Item -ItemType Directory -Force -Path $LogsDir  | Out-Null
+New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+
+# Restrict private local config, IP sets, snapshots & logs to SYSTEM + Admins + current user only
+foreach ($privDir in @($StateDir, $LogsDir)) {
+    & icacls $privDir /inheritance:r /grant:r 'NT AUTHORITY\SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' "${curUser}:(OI)(CI)M" | Out-Null
+    & icacls "$privDir\*" /reset /T /C 2>$null | Out-Null
+}
+if (Test-Path $ConfigPath) {
+    & icacls $ConfigPath /inheritance:r /grant:r 'NT AUTHORITY\SYSTEM:F' 'BUILTIN\Administrators:F' "${curUser}:M" | Out-Null
+}
 
 Write-Host "[4/4] Registering SYSTEM scheduled task $TaskName (RestartCount=5)..."
 $argStr    = "`"$ForgePy`" --config `"$ConfigPath`" run"

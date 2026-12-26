@@ -21,14 +21,16 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from . import __version__
 from .benchmark import is_windows_admin, run_smart_benchmark
 from .boundary import run_boundary_probe
 from .cf_pool import refresh_cf_pool
 from .config import (
+    UNSAFE_HEADER_RE,
     atomic_write_json,
+    is_loopback_host,
     list_snapshots,
     load_config,
     resolve_path,
@@ -43,6 +45,7 @@ from .engines import detect_available_engines, query_running_engines
 from .integrate import read_legacy_winws_status, run_full_selfcheck
 from .nodes import apply_extracted_nodes, extract_nodes_from_text
 from .phase_monitor import probe_dpi_phase
+from .privacy import audit_repo_privacy, redact_secrets_text, sanitize_data
 from .probes import detect_physical_source_ip, probe_canary
 from .strategies import (
     STRATEGY_VAULT,
@@ -77,7 +80,7 @@ class ForgeStateHub:
         except Exception:
             return None
 
-    def get_overview(self) -> dict[str, Any]:
+    def get_overview(self, *, privacy: bool = False) -> dict[str, Any]:
         cfg, root = self.load()
         state_dir = resolve_path(root, cfg["paths"]["state_dir"])
         telemetry = self.read_json_if_exists(state_dir / "telemetry.json")
@@ -91,13 +94,23 @@ class ForgeStateHub:
         try:
             compiled_v2 = compile_winws2_args(cfg, root, allow_empty_sets=True)
         except Exception as exc:
-            compile_err = str(exc)
+            compile_err = redact_secrets_text(str(exc))
 
         with self._lock:
-            jobs_snapshot = dict(self.jobs)
+            jobs_snapshot = {
+                k: {
+                    "name": v.get("name"),
+                    "status": v.get("status"),
+                    "started_at": v.get("started_at"),
+                    "finished_at": v.get("finished_at"),
+                    "error": redact_secrets_text(str(v.get("error", "")), mask_ips=privacy),
+                }
+                for k, v in self.jobs.items()
+            }
 
-        return {
+        data: dict[str, Any] = {
             "version": __version__,
+            "privacy_mode": privacy,
             "is_admin": is_windows_admin(),
             "physical_source_ip": detect_physical_source_ip(),
             "config_path": str(self.config_path),
@@ -115,6 +128,7 @@ class ForgeStateHub:
             "compile_error": compile_err,
             "jobs": jobs_snapshot,
         }
+        return sanitize_data(data, root=root) if privacy else data
 
     def start_job(self, name: str, fn: Any) -> dict[str, Any]:
         with self._lock:
@@ -141,20 +155,51 @@ class ForgeStateHub:
                         "name": name,
                         "status": "error",
                         "finished_at": time.strftime("%H:%M:%S"),
-                        "error": f"{type(exc).__name__}: {exc}",
+                        "error": redact_secrets_text(f"{type(exc).__name__}: {exc}"),
                     }
 
         threading.Thread(target=_worker, daemon=True).start()
         return job
 
 
+class _HardenedHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
     class ForgeHTTPHandler(BaseHTTPRequestHandler):
         server_version = f"zapret-forge/{__version__}"
 
+        def setup(self) -> None:
+            super().setup()
+            try:
+                self.connection.settimeout(15.0)
+            except OSError:
+                pass
+
         def log_message(self, format: str, *args: Any) -> None:
             # Suppress noisy default stderr access logs
             return
+
+        def _allowed_hosts(self) -> set[str]:
+            port = self.server.server_address[1]
+            return {
+                "127.0.0.1",
+                "localhost",
+                "[::1]",
+                f"127.0.0.1:{port}",
+                f"localhost:{port}",
+                f"[::1]:{port}",
+            }
+
+        def _verify_host_header(self) -> bool:
+            """Defend against DNS rebinding attacks by strictly checking the Host header."""
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            if not host_hdr or host_hdr not in self._allowed_hosts():
+                self._send_json({"error": "Blocked untrusted Host header (DNS rebinding protection)"}, 403)
+                return False
+            return True
 
         def _send_security_headers(self, nonce: str | None = None) -> None:
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -173,6 +218,7 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
                     f"connect-src 'self'; "
                     f"object-src 'none'; "
                     f"base-uri 'none'; "
+                    f"form-action 'none'; "
                     f"frame-ancestors 'none'; "
                     f"require-trusted-types-for 'script'"
                 )
@@ -209,10 +255,23 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(raw)
 
         def _verify_mutation_origin(self) -> bool:
+            if not self._verify_host_header():
+                return False
             site = self.headers.get("Sec-Fetch-Site", "")
             if site and site not in ("same-origin", "none"):
                 self._send_json({"error": "Blocked cross-site request"}, 403)
                 return False
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if origin:
+                port = self.server.server_address[1]
+                allowed_origins = {
+                    f"http://127.0.0.1:{port}",
+                    f"http://localhost:{port}",
+                    f"http://[::1]:{port}",
+                }
+                if origin not in allowed_origins:
+                    self._send_json({"error": "Blocked untrusted Origin header"}, 403)
+                    return False
             tok = self.headers.get("X-Forge-Token", "")
             if not secrets.compare_digest(tok, hub.csrf_token):
                 self._send_json({"error": "Invalid or missing CSRF token"}, 403)
@@ -229,8 +288,12 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
             return json.loads(raw.decode("utf-8"))
 
         def do_GET(self) -> None:
+            if not self._verify_host_header():
+                return
             parsed = urlparse(self.path)
             path = parsed.path
+            qs = parse_qs(parsed.query)
+            privacy = (qs.get("privacy", ["0"])[0] or "0").lower() in ("1", "true", "yes")
 
             if path in ("/", "/index.html"):
                 self._send_static("index.html", "text/html; charset=utf-8", inject_tokens=True)
@@ -242,8 +305,32 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
                 self._send_static("app.js", "application/javascript; charset=utf-8")
                 return
 
+            # Fetch Metadata resource isolation on API routes (blocks cross-site non-navigation reads)
+            fetch_site = self.headers.get("Sec-Fetch-Site", "")
+            fetch_mode = self.headers.get("Sec-Fetch-Mode", "")
+            if path.startswith("/api/") and fetch_site and fetch_site not in ("same-origin", "none"):
+                if not (path == "/api/export/sanitized" and fetch_mode == "navigate"):
+                    self._send_json({"error": "Blocked cross-site API read"}, 403)
+                    return
+
             if path == "/api/overview":
-                self._send_json(hub.get_overview())
+                self._send_json(hub.get_overview(privacy=privacy))
+                return
+            if path == "/api/export/sanitized":
+                payload = hub.get_overview(privacy=True)
+                raw = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self._send_security_headers()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="zapret-forge-diagnostics-sanitized.json"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if path == "/api/privacy/audit":
+                _, root = hub.load()
+                self._send_json(audit_repo_privacy(root))
                 return
             if path == "/api/strategies":
                 self._send_json({"strategies": list_strategies()})
@@ -254,26 +341,27 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
                 try:
                     out["winws2"] = compile_winws2_args(cfg, root, allow_empty_sets=True)
                 except Exception as exc:
-                    out["winws2_error"] = str(exc)
+                    out["winws2_error"] = redact_secrets_text(str(exc), mask_ips=privacy)
                 try:
                     out["winws1"] = compile_winws1_args(cfg, root, allow_empty_sets=True)
                 except Exception as exc:
-                    out["winws1_error"] = str(exc)
+                    out["winws1_error"] = redact_secrets_text(str(exc), mask_ips=privacy)
                 out["byedpi"] = compile_byedpi_args(cfg)
-                self._send_json(out)
+                self._send_json(sanitize_data(out, root=root) if privacy else out)
                 return
             if path == "/api/logs":
                 cfg, root = hub.load()
                 log_file = resolve_path(root, cfg["paths"]["log_dir"]) / "watchdog.log"
                 lines: list[str] = []
                 if log_file.exists():
-                    lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-120:]
-                self._send_json({"lines": lines})
+                    raw_lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-120:]
+                    lines = [redact_secrets_text(line, mask_ips=privacy) for line in raw_lines]
+                self._send_json({"lines": lines, "privacy_mode": privacy})
                 return
             if path == "/api/jobs":
                 with hub._lock:
                     snap = dict(hub.jobs)
-                self._send_json({"jobs": snap})
+                self._send_json({"jobs": sanitize_data(snap) if privacy else snap})
                 return
 
             self._send_json({"error": f"Unknown route: {path}"}, 404)
@@ -347,11 +435,11 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
                 if not isinstance(sets, list):
                     self._send_json({"error": "sets must be a list"}, 400)
                     return
-                cfg, _ = hub.load()
+                cfg, root = hub.load()
                 cfg["sets"] = sets
                 if isinstance(body.get("process_filter"), dict):
                     cfg["process_filter"] = body["process_filter"]
-                errs = validate_config(cfg)
+                errs = validate_config(cfg, root=root)
                 if errs:
                     self._send_json({"error": "; ".join(errs)}, 400)
                     return
@@ -378,7 +466,14 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
             if path == "/api/cf-pool/refresh":
                 ws_host = str(body.get("ws_host", "")).strip()
                 ws_path = str(body.get("ws_path", "/")).strip()
-                port = int(body.get("port", 8880))
+                try:
+                    port = int(body.get("port", 8880))
+                except (TypeError, ValueError):
+                    self._send_json({"error": "Invalid port"}, 400)
+                    return
+                if not (1 <= port <= 65535) or UNSAFE_HEADER_RE.search(ws_host) or UNSAFE_HEADER_RE.search(ws_path):
+                    self._send_json({"error": "Invalid CF pool parameters"}, 400)
+                    return
 
                 def _job() -> dict[str, Any]:
                     cfg, root = hub.load()
@@ -478,10 +573,10 @@ def _make_handler(hub: ForgeStateHub) -> type[BaseHTTPRequestHandler]:
 
 def create_server(config_path: Path, host: str = "127.0.0.1", port: int = 17890) -> tuple[ThreadingHTTPServer, ForgeStateHub]:
     """Instantiate localhost-only HTTP server without blocking (great for tests & CLI)."""
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    if not is_loopback_host(host):
         raise ValueError("Refusing to bind zapret-forge Web Console to non-loopback address.")
     hub = ForgeStateHub(config_path)
-    server = ThreadingHTTPServer((host, port), _make_handler(hub))
+    server = _HardenedHTTPServer((host, port), _make_handler(hub))
     return server, hub
 
 
