@@ -195,7 +195,7 @@ pub fn is_local_port_listening(host: &str, port: u16) -> bool {
     let ip: std::net::IpAddr = match host.trim() {
         "" | "localhost" | "127.0.0.1" => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
         "::1" => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-        other => match other.parse() {
+        other => match other.parse::<std::net::IpAddr>() {
             Ok(addr) if addr.is_loopback() => addr,
             _ => return false,
         },
