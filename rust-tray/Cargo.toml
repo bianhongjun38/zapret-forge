@@ -26,8 +26,8 @@ tokio-rustls = "0.26"
 webpki-roots = "0.26"
 
 [target.'cfg(windows)'.dependencies]
-tao = "0.38"
-wry = "0.58"
+tao = "0.34"
+wry = "0.53"
 tray-icon = "0.19"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
