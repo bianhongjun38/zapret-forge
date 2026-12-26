@@ -125,7 +125,7 @@ mod win_tray {
             for x in 0..32i32 {
                 let idx = ((y * 32 + x) * 4) as usize;
                 let dx = (x - 16).abs() as f32;
-                let top_ok = y >= 3 && y <= 28;
+                let top_ok = (3..=28).contains(&y);
                 let max_half = if y < 16 { 12.0 } else { (12.0 * (1.0 - (y - 16) as f32 / 14.0)).max(0.0) };
                 if top_ok && dx <= max_half {
                     let border = dx >= max_half - 1.7 || y <= 4 || y >= 27;

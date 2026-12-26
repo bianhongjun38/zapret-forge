@@ -56,8 +56,7 @@ impl DaemonController {
         let active_strategy = load_config(&config_path)
             .map(|(c, _)| c.active_strategy)
             .unwrap_or_else(|_| "campus_syndata_badseq".into());
-        let mut st = LiveDaemonStatus::default();
-        st.active_strategy = active_strategy;
+        let st = LiveDaemonStatus { active_strategy, ..Default::default() };
         Self {
             config_path,
             reload_notify: Arc::new(Notify::new()),

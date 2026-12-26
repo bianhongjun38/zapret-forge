@@ -695,7 +695,7 @@ pub fn save_snapshot(cfg: &ForgeConfig, root: &Path, reason: &str) -> Result<Val
             .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
             .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()).map(|t| (e.path(), t)))
             .collect();
-        files.sort_by(|a, b| b.1.cmp(&a.1));
+        files.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (old, _) in files.into_iter().skip(30) {
             let _ = fs::remove_file(old);
         }
@@ -716,7 +716,7 @@ pub fn list_snapshots(cfg: &ForgeConfig, root: &Path) -> Vec<Value> {
         .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
         .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()).map(|t| (e.path(), t)))
         .collect();
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     let mut out = Vec::new();
     for (p, _) in files {
