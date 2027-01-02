@@ -7,14 +7,14 @@
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-34d399.svg?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9.svg?style=flat-square" alt="Windows 10/11" />
-  <a href="https://github.com/bianhongjun38/zapret-forge/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/Rust%20Tray-v2.0.0%20(3.68%20MB)-f97316.svg?style=flat-square" alt="Rust Tray v2.0.0" /></a>
+  <a href="https://github.com/bianhongjun38/zapret-forge/releases/tag/v3.0.0"><img src="https://img.shields.io/badge/Rust%20Desktop-v3.0.0%20(3.99%20MB)-f97316.svg?style=flat-square" alt="Rust Desktop v3.0.0" /></a>
   <a href="https://github.com/bianhongjun38/zapret-forge/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/Python%20Workbench-v1.2.0%20(Zero--Dep)-3b82f6.svg?style=flat-square" alt="Python v1.2.0" /></a>
   <img src="https://img.shields.io/badge/Privacy-Zero--Leak%20Shield-10b981.svg?style=flat-square" alt="Zero-Leak Privacy Shield" />
 </p>
 
-**单文件 3.68 MB 零黑框 Rust 托盘 · `winws2` 内核级毫秒自愈 · 全协议非 TLS 穿透 · SVG 报文时序可视化 · 6 维网络边界测绘**
+**单文件 3.99 MB 原生 Windows 11 桌面应用 + 静音托盘 · `winws2` 内核级毫秒自愈 · 全协议非 TLS 穿透 · SVG 报文时序可视化 · 6 维网络边界测绘**
 
-[项目简介](#-一项目简介) · [实测效果](#-二实测效果与核心指标) · [快速上手](#-四双形态快速上手推荐-rust-单文件托盘版) · [与 winws-dpi-shield 配合教程](#-五与-winws-dpi-shield-配合使用完全教程) · [安全与隐私](#-六安全与隐私模型)
+[项目简介](#-一项目简介) · [实测效果](#-二实测效果与核心指标) · [快速上手](#-四双形态快速上手推荐-rust-单文件桌面版) · [与 winws-dpi-shield 配合教程](#-五与-winws-dpi-shield-配合使用完全教程) · [安全与隐私](#-六安全与隐私模型)
 
 </div>
 
@@ -27,7 +27,7 @@
 > **先说清楚**：本项目**不提供任何代理节点或订阅**。它运行在你本机后台，透明接管指定目标节点的握手与首包流量，解决 Clash / Mihomo / sing-box / Xray 节点在严苛 DPI 网络下出现的 **TLS 握手被重置、非 TLS 协议（SS/VMess/Mieru）全红失效、长流卡死、换网后频繁掉线** 等问题。
 
 项目同时提供两种零冲突运行形态，共享同一套配置文件（`config/forge.json`）与内置 Web 控制台：
-- **纯 Rust 静音系统托盘便携版（`v2.0.0`，推荐）**：仅 **3.68 MB** 单文件 `.exe`，免安装 Python，零黑框常驻右下角托盘，内嵌完整 Web 控制台与自定义 Lua 插件，托盘右键即可实时切换策略、启停引擎与热重载。
+- **纯 Rust 原生 Windows 11 桌面与静音托盘版（`v3.0.0`，推荐）**：仅 **3.99 MB** 单文件 `.exe`，免安装 Python，内嵌 WebView2 无边框桌面窗口（QQ NT / Fluent 2 动效界面）与右下角静音托盘，完整 Web 控制台与自定义 Lua 插件，托盘右键即可实时切换策略、启停引擎与热重载。
 - **零依赖 Python 工作台版（`v1.2.0`）**：纯 Python 3.10+ 标准库实现，零第三方 `pip` 依赖，适合脚本自动化、审计源码与 SYSTEM 计划任务部署。
 
 ### 融合了哪些标杆开源项目的核心能力？
@@ -50,7 +50,7 @@
 
 | 维度 | 传统单引擎 / 盲轮换痛点 | `zapret-forge` 实测效果 |
 | :--- | :--- | :--- |
-| **单文件体积与后台开销** | 需常驻黑框终端，或依赖笨重运行环境 | Rust 托盘单文件仅 **`3.68 MB`**，零黑框常驻约 **`8–15 MB` 内存**，免 Python 环境 |
+| **单文件体积与后台开销** | 需常驻黑框终端，或依赖笨重运行环境 | Rust 原生桌面单文件仅 **`3.99 MB`**，零黑框，原生 WebView2 窗口 + 静音托盘常驻，免 Python 环境 |
 | **策略切换与自愈速度** | 换策略需杀进程重启 `winws`，导致全局断流 | `winws2` 内核级 `forge_circular` **毫秒级单主机切策略**，其余健康连接零感知 |
 | **防误切换 / 防拉黑** | 网络抖动或 IP 冷却时疯狂轮换触发更严封锁 | 精确区分 `SYN_TIMEOUT` 与 `DPI_FAIL` / `CERT_MISMATCH`，冷却期**零误轮换** |
 | **非 TLS TCP 协议支持** | 上游默认跳过未知载荷，SS / VMess / Mieru 失效 | 自动编译 `:payload=all` / `--dpi-desync-any-protocol=1` / ByeDPI 非 TLS 模式，彻底消除盲区 |
@@ -63,8 +63,8 @@
 
 | 对比项 | `zapret-forge`（本仓库 · 新一代旗舰） | [`winws-dpi-shield`](https://github.com/bianhongjun38/winws-dpi-shield)（轻量后台底座） |
 | :--- | :--- | :--- |
-| **核心定位** | **Rust 静音托盘 + 可视化全能工作台 + 全协议自愈系统** | **极简无界面 SYSTEM 后台看门狗 + 5 步快速上手** |
-| **推荐运行形态** | 3.68 MB 单文件 `zapret-forge-tray.exe`（免 Python，无黑框）或 Python CLI | Python 3.10+ + PowerShell `shield.ps1` 计划任务 |
+| **核心定位** | **Rust 原生桌面 + 静音托盘 + 可视化全能工作台 + 全协议自愈系统** | **极简无界面 SYSTEM 后台看门狗 + 5 步快速上手** |
+| **推荐运行形态** | 3.99 MB 单文件 `zapret-forge-windows-x86_64.exe`（免 Python，原生桌面 + 托盘）或 Python CLI | Python 3.10+ + PowerShell `shield.ps1` 计划任务 |
 | **可视化与诊断** | 内置 Web 控制台、SVG 三泳道报文时序图、6 维边界测绘、隔离式 Smart Blockcheck | 纯命令行与日志 + 离线遥测图表 |
 | **非 TLS TCP & Lua 自愈** | 完整支持 `:payload=all` 非 TLS 分组 + 内核级 `forge_circular` 毫秒轮换 | 以 TLS 节点护航 + 宏观看门狗轮换为主 |
 | **最佳组合方式** | **两者原生互通**：可与 `winws-dpi-shield` 零断网共存体检，也可一条命令无缝迁移接管（见[第五节](#-五与-winws-dpi-shield-配合使用完全教程)） | 适合已装好 `winws-dpi-shield` 想保留底层稳连、同时用 `zapret-forge` 做可视化压测和调优的用户 |
@@ -75,7 +75,7 @@
 
 ```text
                 ┌───────────────────────────────────────────────────────┐
-                │   Rust 静音系统托盘 (3.68 MB) / Localhost Web 控制台   │
+                │   Rust 桌面 + 托盘 (3.99 MB) / Localhost Web 控制台   │
                 │  隐私打码 · SVG 报文时序图 · 6维边界 · 智能寻优 · 回滚 │
                 └──────────────────────────┬────────────────────────────┘
                                            │ 毫秒级热重载 (tokio::Notify / mtime)
@@ -105,19 +105,24 @@
 
 ---
 
-## 四、双形态快速上手（推荐 Rust 单文件托盘版）
+## 四、双形态快速上手（推荐 Rust 单文件桌面版）
 
-### 形态 1：Rust 静音系统托盘版（推荐 · 免 Python / 零黑框）
+### 形态 1：Rust 原生 Windows 11 桌面与静音托盘版（推荐 · 免 Python / 零黑框）
 
-1. **下载便携版 `.exe`**：从 [Releases v2.0.0](https://github.com/bianhongjun38/zapret-forge/releases/tag/v2.0.0) 下载 `zapret-forge-tray-windows-x86_64.exe`（可对照 `.sha256` 校验完整性）。
-2. **准备底层引擎二进制**：新建纯英文目录（例如 `C:\tools\zapret-forge`），放入 `zapret-forge-tray-windows-x86_64.exe`，并按 [`bin/README.md`](bin/README.md) 放入上游 `winws2.exe`（推荐）/ `winws.exe` / `ciadpi.exe`（**如果本机已装过 `winws-dpi-shield`，直接看[第五节一键同步](#模式-2一键迁移与零中断接管升级)**）。
-3. **双击启动（静默驻留托盘）**：
-   - 程序无黑框启动并出现在右下角系统托盘，首次运行会自动释放内置的 `lua/` 插件、`config/cf-official-ranges.txt`、`config/lists/exclude-private.txt` 与默认 `config/forge.json`。
+1. **下载便携版 `.exe`**：从 [Releases v3.0.0](https://github.com/bianhongjun38/zapret-forge/releases/tag/v3.0.0) 下载 `zapret-forge-windows-x86_64.exe`（3.99 MB，可对照 `.sha256` 校验完整性）。
+2. **准备底层引擎二进制**：新建纯英文目录（例如 `C:\tools\zapret-forge`），放入 `zapret-forge-windows-x86_64.exe`，并按 [`bin/README.md`](bin/README.md) 放入上游 `winws2.exe`（推荐）/ `winws.exe` / `ciadpi.exe`（**如果本机已装过 `winws-dpi-shield`，直接看[第五节一键同步](#模式-2一键迁移与零中断接管升级)**）。
+3. **双击启动（原生桌面窗口 + 托盘驻留）**：
+   - 程序无黑框启动，打开原生 WebView2 无边框桌面窗口（Win11 DWM 圆角、深浅色主题同步、QQ NT / Fluent 2 动效 UI），同时常驻右下角系统托盘；关闭窗口会隐藏到托盘，再次启动会聚焦已有窗口而不会重复运行（`--silent` 仅静默驻留托盘，`--headless` 仅运行本地 API + 守护）。首次运行会自动释放内置的 `lua/` 插件、`config/cf-official-ranges.txt`、`config/lists/exclude-private.txt` 与默认 `config/forge.json`。
    - **右键托盘盾牌图标**即可：
-     - 打开实时管理控制台（`http://127.0.0.1:17890`，默认开启隐私打码）
+     - 显示主窗口 / 打开实时管理控制台（`http://127.0.0.1:17890`，默认开启隐私打码）
      - 一键启停后台抗 DPI 守护 / 热重载配置
      - 实时切换 12 套抗 DPI 策略 / 开关 `circular` / 开关 CRLF 桥接（`127.0.0.1:18880`）
      - 开启「开机静默自启」或选择「以管理员身份重启（启用 WinDivert 内核层）」
+   - 命令行诊断：
+     ```powershell
+     .\zapret-forge-windows-x86_64.exe --doctor
+     .\zapret-forge-windows-x86_64.exe --export-sanitized
+     ```
 
 ### 形态 2：零依赖 Python 工作台版（命令行 & SYSTEM 计划任务）
 
@@ -156,7 +161,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-service.ps1 -ConfigPa
      "status_file": "C:\\tools\\winws-dpi-shield\\logs\\watchdog-status.json"
    }
    ```
-3. 启动 `zapret-forge-tray-windows-x86_64.exe`（或运行 `python forge.py ui --open`），打开 `http://127.0.0.1:17890`：
+3. 启动 `zapret-forge-windows-x86_64.exe`（或运行 `python forge.py ui --open`），打开 `http://127.0.0.1:17890`：
    - **总览页**会自动展示 `winws-dpi-shield` 的实时运行引擎、各目标在线数、轮换次数与延迟；
    - 点击 **「运行全链路自检」** 可一次性检验配置/ACL、当前活跃引擎、ByeDPI 正交端口、CRLF 桥接与 6 维网络边界；
    - 在 **「智能策略寻优」** 中使用普通权限（ByeDPI 隔离）或管理员权限（`winws2 --wf-raw-filter` 单目标隔离），**全程不中断当前正在上网的 `winws-dpi-shield` 进程**！
@@ -190,7 +195,7 @@ python forge.py bridge --test
 确认返回 `overall_ok: true` 后再执行接管，彻底避免盲切断网。
 
 #### 第 3 步：选择接管方式（二选一）
-- **方式 A（托盘实时管理，推荐）**：先在管理员 PowerShell 停用旧任务（`Stop-ScheduledTask -TaskName WinwsDpiShield-Watchdog; Disable-ScheduledTask -TaskName WinwsDpiShield-Watchdog`），然后右键以管理员身份运行 `zapret-forge-tray-windows-x86_64.exe` 即可全程托盘可视化托管。
+- **方式 A（托盘实时管理，推荐）**：先在管理员 PowerShell 停用旧任务（`Stop-ScheduledTask -TaskName WinwsDpiShield-Watchdog; Disable-ScheduledTask -TaskName WinwsDpiShield-Watchdog`），然后右键以管理员身份运行 `zapret-forge-windows-x86_64.exe` 即可全程桌面 + 托盘可视化托管。
 - **方式 B（SYSTEM 计划任务无界面接管）**：在管理员 PowerShell 中直接一条命令完成「停旧启新 + ACL 安全收口」：
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\install-service.ps1 `
@@ -218,7 +223,7 @@ Clash / Mihomo 策略组 (fallback / url-test)
 ## 六、安全与隐私模型
 
 - **零泄露隐私防护**：
-  - Web 控制台默认开启 **「隐私打码」**（自动将节点/校园网 IP 脱敏为 `a.b.*.*`，隐藏自定义 SNI 域名、本机用户名路径与证书指纹），支持一键导出 100% 脱敏诊断包（`forge.py export-sanitized` / `zapret-forge-tray.exe --export-sanitized`）。
+  - Web 控制台默认开启 **「隐私打码」**（自动将节点/校园网 IP 脱敏为 `a.b.*.*`，隐藏自定义 SNI 域名、本机用户名路径与证书指纹），支持一键导出 100% 脱敏诊断包（`forge.py export-sanitized` / `zapret-forge-windows-x86_64.exe --export-sanitized`）。
   - 提供仓库泄露审计命令与 Git 预提交拦截钩子（`python forge.py privacy-audit --install-hook`），所有个人配置与节点 IPSet 严格隔离于 `.gitignore` 忽略的 `config/forge.json` 与 `state/lists/`。
 - **本地服务纵深防御**：
   - Web 控制台、ByeDPI、CRLF 桥接与 SpoofDPI **强制仅绑定回环地址（`127.0.0.1` / `::1`）**，绝不向校园网局域网暴露代理端口。

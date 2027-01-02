@@ -1,5 +1,39 @@
 # Changelog
 
+## v3.0.0 (2026-12-27)
+
+### Native Windows 11 Desktop App (WebView2 + QQ NT / Fluent 2 Motion UI)
+- **Frameless Native Desktop Shell (`rust-tray/src/tray.rs`, `main.rs`)**: Added a native Windows 11 WebView2 window (tao + wry) with Win11 DWM rounded corners, dark/light theme sync, custom drag titlebar, single-instance focus handoff, and close-to-tray behavior. `--silent` starts hidden in the tray; `--headless` runs the local API + daemon without a window or tray.
+- **Web Console UI Overhaul (`zapret_forge/ui/`)**: Rebuilt the embedded console with a custom frameless titlebar, Ctrl+K command palette, privacy capsule, Fluent 2 motion transitions, and a refreshed light/dark design system.
+- **Tray Integration**: Live color-coded shield icon (left-click toggles the main window; right-click menu) with show main window, fallback browser console, daemon start/stop, hot reload, 12-strategy switching, in-kernel `circular`, CRLF bridge, autostart, and restart-as-admin.
+- **Packaging & CI**: Rust crate bumped to `3.0.0`; GitHub Actions builds `zapret-forge-windows-x86_64.exe` (3.99 MB) and attaches it to `v3.*` releases; dependency graph aligned to `tao 0.34`, `wry 0.53`, and `tray-icon 0.19`.
+
+## v2.0.3 (2026-12-27)
+
+### Session-0 Coexistence Detection
+- Added 3-signal coexistence detection (legacy watchdog telemetry freshness <= 300s + loopback ByeDPI port probe + Win32 Toolhelp32 process scan) so the app enters `COEXIST` standby when `winws-dpi-shield` or external `winws`/`winws2`/`ciadpi` is already guarding the host, and surfaces the linked engine in live telemetry (`rust-tray/src/benchmark.rs`, `engines.rs`, `main.rs`, `server/mod.rs`).
+- Fixed `is_local_port_listening` with an explicit `IpAddr` turbofish.
+
+## v2.0.2 (2026-12-27)
+
+### GUI-Subsystem Process Scanning
+- Replaced the `tasklist.exe` invocation with a native Win32 Toolhelp32 process scan so running engines are detected reliably under the `windows` GUI subsystem (`rust-tray/src/engines.rs`).
+- Hardened tray subprocess calls (`reg`/`taskkill`) with null stdio to prevent console handles in GUI builds (`rust-tray/src/tray.rs`).
+
+## v2.0.1 (2026-12-27)
+
+### Physical NIC, Coexistence & Tray Fixes
+- Fixed physical NIC detection under Clash/Mihomo TUN, added the external-engine coexistence guard with `COEXIST` teal tray state, and fixed tray left-click to open the Web Console (800 ms debounce) (`rust-tray/src/probes.rs`, `tray.rs`, `main.rs`, `watchdog.rs`).
+- Added `--silent` startup (used by Windows autostart) and updated README with the v2.0.0 Rust tray guide, benchmarks, and `winws-dpi-shield` synergy tutorial.
+
+## v2.0.0 (2026-12-27)
+
+### Rust Portable Silent Tray Edition
+- Added the single-binary silent Windows system tray app (`rust-tray/`, 3.68 MB) with `#![windows_subsystem = "windows"]` zero-console startup, embedded Web Console, custom Lua plugins, Cloudflare CIDR list, and exclusion template.
+- Ported config validation, strategy vault compiler, 6-dim boundary/benchmark probes, CRLF bridge, node importer, privacy sanitizer, dual-loop watchdog, and hardened axum localhost API to Rust, with unit/security tests.
+- Added the `windows-latest` GitHub Actions pipeline: privacy audit gate, clippy `-D warnings`, `cargo test`, optimized release build, binary smoke test (`--version`, `--doctor`, `--export-sanitized`), SHA-256 checksum, artifact upload, and release attachment.
+- Resolved clippy lints, configured the aws-lc-rs TLS provider, and hardened the Windows GUI smoke test.
+
 ## v1.2.0 (2026-12-26)
 
 ### Security, Privacy & Long-Term Stability Hardening
