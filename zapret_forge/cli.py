@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pa.add_argument("--staged", action="store_true", help="Only scan staged Git files (for pre-commit hook)")
     p_pa.add_argument("--install-hook", action="store_true", help="Install local .git/hooks/pre-commit privacy guard")
 
-    p_ex = sub.add_parser("export-sanitized", help="Export a 100% IP/secret-redacted diagnostic JSON bundle")
+    p_ex = sub.add_parser("export-sanitized", help="Export a 100%% IP/secret-redacted diagnostic JSON bundle")
     p_ex.add_argument("--out", type=Path, default=None, help="Output file path (prints JSON to stdout if omitted)")
 
     args = parser.parse_args(argv)
